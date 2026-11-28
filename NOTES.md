@@ -68,12 +68,41 @@ allowed-wrapper(rva 0xB4C98AF): 56 48 83 EC 20 ...       → B0 01 C3           
   `DISCORD_DESKTOP_DEVTOOLS_OPEN` など。`LIBDISCORD_ENV=local` でローカルスタック向けになる
 - ローカライズはexe埋め込み(NUL区切りのUTF-8ブロック)。 Updatesページ系は日本語訳がなく英語が出る
 
+## カスタムテーマ(2026-11-28追記)
+
+Phoenixには最初からカスタムテーマ機能が入っている。ただしNitroゲート:
+
+- 外観設定に `custom_theme_editor.rs`(色ピッカー付きエディタ)がある
+- 非Nitroだと「Only with Nitro.」のアップセルバナー(`appearance_custom_themes_upsell`)が出るだけ
+- 保存先は `desktop.appearance.saved_custom_theme`(device_prefs.json)
+- `share_custom_theme` コマンドもある
+
+**解除はパッチ不要。** 開発者パネルに「Premium Type Override」が実装済み:
+
+```
+premium-type-override  "Overrides the client's local premium type."
+none        → Non-Nitro
+tier_0      → Nitro Basic
+tier_1      → Nitro Classic
+tier_2      → Nitro Standard
+```
+
+開発者 → Premium Type Override を Nitro Standard にすると外観にエディタが出る。
+ローカル判定だけなのでテーマは普通に使える(サーバー側の特典は別話)。
+
+ほかに関連キー: `desktop.appearance.custom_theme` / `gradient_preset` / `mode_themes` /
+`local_theme` / `follow_system` / `same_as_device`。CLIに `--theme` フラグもある
+("appearance: theme pinned by --theme" というログ文字列)。
+
+クライアント内にはCSSエンジンも存在する(CSSプロパティテーブル、`var(--font-display)`、
+`.mh-ai-loader{display:flex;...}` など)。生CSSを当てるのは mana のフックが必要で別案件。
+
 ## やりたいこと / 既知の問題
 
+- テーマJSONのフォーマット確定(エディタで一度保存して device_prefs を読む)→
+  themes/ から `amecord theme` で適用できるようにする
 - 設定画面にAmecordのページを足したい。GPUIのフックが必要で、sunbirdがやってるのは
   まさにそれ。丸ごと作るにはもう少し解析がいる
-- テーマ(カスタムCSS)の自動適用。themes/ フォルダとウィジェットの導線は作ってある。
-  実際に当てるには mana(GPUIのテーマシステム)のフックが必要
 - FontChanger(インストール済みフォントから指定)
 - オフラインのメンバーが薄い表示にならない(従来のDiscordだとグレーになる)件
 
