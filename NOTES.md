@@ -72,5 +72,18 @@ allowed-wrapper(rva 0xB4C98AF): 56 48 83 EC 20 ...       → B0 01 C3           
 
 - 設定画面にAmecordのページを足したい。GPUIのフックが必要で、sunbirdがやってるのは
   まさにそれ。丸ごと作るにはもう少し解析がいる
+- テーマ(カスタムCSS)の自動適用。themes/ フォルダとウィジェットの導線は作ってある。
+  実際に当てるには mana(GPUIのテーマシステム)のフックが必要
 - FontChanger(インストール済みフォントから指定)
 - オフラインのメンバーが薄い表示にならない(従来のDiscordだとグレーになる)件
+
+## ウィジェットについて
+
+右下に出すフライアウトは素のWin32で書いてある(user32/gdi32/dwmapi/shell32 のFFIのみ)。
+ポイント:
+
+- DwmSetWindowAttribute(DWMWA_WINDOW_CORNER_PREFERENCE=33, DWMWCP_ROUND) で角丸
+- WS_EX_NOACTIVATE + SetForegroundWindow を呼ばない = フォーカスを絶対に奪わない。
+  フルスクリーンのゲーム中に出ても前が遮られるだけで、入力は取られない
+- ホバー反色は TrackMouseEvent(TME_LEAVE)。閉じる条件はクリック/15秒タイマ
+- 項目: 設定フォルダを開く(%LOCALAPPDATA%\DiscordPhoenix)、テーマフォルダを開く(themes/)

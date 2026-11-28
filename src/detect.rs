@@ -27,6 +27,11 @@ pub const READY_PROLOGUE: [u8; 7] = [0x83, 0xB9, 0x88, 0x8E, 0x00, 0x00, 0x02];
 pub const PATCH_CHECK: [u8; 6] = [0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3];
 pub const PATCH_ALLOWED: [u8; 3] = [0xB0, 0x01, 0xC3];
 
+// original first bytes at the two patch sites (the patch only overwrites these,
+// so unpatch works without a sidecar on any build the signatures match)
+pub const ORIG_CHECK: [u8; 6] = [0x41, 0x57, 0x41, 0x56, 0x56, 0x57];
+pub const ORIG_ALLOWED: [u8; 3] = [0x56, 0x48, 0x83];
+
 pub struct Site {
     pub rule0_off: usize,
     pub check_fn: (u32, u32),

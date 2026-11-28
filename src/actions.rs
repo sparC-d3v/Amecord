@@ -1,6 +1,8 @@
 // status / patch / unpatch
 
-use crate::detect::{find_from, locate, state_of, St, BUILD_TAG, PATCH_ALLOWED, PATCH_CHECK};
+use crate::detect::{
+    find_from, locate, state_of, St, BUILD_TAG, ORIG_ALLOWED, ORIG_CHECK, PATCH_ALLOWED, PATCH_CHECK,
+};
 use crate::discord;
 use crate::sidecar::{self, Rec, SIDECAR};
 use std::fs;
@@ -17,6 +19,16 @@ fn write_at(exe: &Path, off: usize, bytes: &[u8]) -> std::io::Result<()> {
     f.seek(SeekFrom::Start(off as u64))?;
     f.write_all(bytes)?;
     f.flush()
+}
+
+fn show_widget(msg: &str) {
+    let ok = std::env::current_exe()
+        .ok()
+        .and_then(|me| std::process::Command::new(me).arg("widget").arg("--msg").arg(msg).spawn().ok())
+        .is_some();
+    if !ok {
+        discord::toast("Amecord", msg);
+    }
 }
 
 pub fn status(exe: &Path) -> Result<(), String> {
@@ -113,9 +125,37 @@ pub fn patch(exe: &Path, opts: &Opts) -> Result<(), String> {
     if !opts.no_launch {
         discord::launch(exe);
         println!("[ok] discord restarted");
-        discord::toast("Amecord", "Amecord patched ^^");
+        show_widget("Amecord patched ^^");
     }
     Ok(())
+}
+
+/// restore the original prologues. works without a sidecar: the patch only
+/// ever overwrites the first bytes of the two functions, and those bytes are
+/// the same on every build the signatures match.
+fn restore_orig(recs: Option<Vec<Rec>>, site: &crate::detect::Site, data: &[u8]) -> Vec<(String, usize, Vec<u8>)> {
+    let mut out = Vec::new();
+    // check fn
+    let from_sidecar = recs.as_ref().and_then(|rs| {
+        rs.iter().find(|r| r.off == site.check_off && r.orig.len() == 6 && data[r.off..r.off + 6] == PATCH_CHECK[..])
+            .map(|r| r.orig.clone())
+    });
+    out.push((
+        "variant-check".into(),
+        site.check_off,
+        from_sidecar.unwrap_or_else(|| ORIG_CHECK.to_vec()),
+    ));
+    // allowed fn
+    let from_sidecar = recs.as_ref().and_then(|rs| {
+        rs.iter().find(|r| r.off == site.allowed_off && r.orig.len() == 3 && data[r.off..r.off + 3] == PATCH_ALLOWED[..])
+            .map(|r| r.orig.clone())
+    });
+    out.push((
+        "allowed-wrapper".into(),
+        site.allowed_off,
+        from_sidecar.unwrap_or_else(|| ORIG_ALLOWED.to_vec()),
+    ));
+    out
 }
 
 pub fn unpatch(exe: &Path, opts: &Opts) -> Result<(), String> {
@@ -131,34 +171,32 @@ pub fn unpatch(exe: &Path, opts: &Opts) -> Result<(), String> {
         }
     }
 
-    let recs = sidecar::read(exe).ok_or("no sidecar found (nothing to restore)")?;
     let data = fs::read(exe).map_err(|e| format!("cannot read: {}", e))?;
-    for r in &recs {
-        if r.off + r.orig.len() > data.len() {
-            return Err(format!("{}: offset out of range", r.name));
-        }
-        if !r.new.is_empty() && data[r.off..r.off + r.new.len()] != r.new[..] {
-            return Err(format!("{}: current bytes don't match the patch record", r.name));
-        }
+    let site = locate(&data)?;
+    let (cs, as_) = state_of(&data, &site);
+    if cs == St::Original && as_ == St::Original {
+        println!("already vanilla");
+        let _ = fs::remove_file(sidecar::sidecar_path(exe));
+        let _ = fs::remove_file(sidecar::legacy_path(exe));
+        return Ok(());
     }
-    for r in &recs {
-        write_at(exe, r.off, &r.orig).map_err(|e| format!("write failed: {}", e))?;
-        println!("[+] {} restored", r.name);
+    if cs != St::Patched || as_ != St::Patched {
+        return Err(format!("unexpected bytes: check={:?} allowed={:?}", cs, as_));
     }
-    let p = sidecar::sidecar_path(exe);
-    if p.exists() {
-        let _ = fs::remove_file(&p);
+
+    let recs = sidecar::read(exe);
+    for (name, off, orig) in restore_orig(recs, &site, &data) {
+        write_at(exe, off, &orig).map_err(|e| format!("write failed: {}", e))?;
+        println!("[+] {} restored", name);
     }
-    let lp = sidecar::legacy_path(exe);
-    if lp.exists() {
-        let _ = fs::remove_file(&lp);
-    }
+    let _ = fs::remove_file(sidecar::sidecar_path(exe));
+    let _ = fs::remove_file(sidecar::legacy_path(exe));
     println!("[ok] restored");
 
     if !opts.no_launch {
         discord::launch(exe);
         println!("[ok] discord restarted");
-        discord::toast("Amecord", "Amecord unpatched");
+        show_widget("Amecord unpatched");
     }
     Ok(())
 }
