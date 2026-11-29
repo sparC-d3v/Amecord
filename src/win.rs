@@ -167,6 +167,9 @@ extern "system" {
     pub fn SetParent(child: HWND, parent: HWND) -> HWND;
     pub fn SetWindowPos(hwnd: HWND, after: HWND, x: c_int, y: c_int, w: c_int, h: c_int, flags: UINT) -> BOOL;
     pub fn SetWindowRgn(hwnd: HWND, rgn: isize, redraw: BOOL) -> BOOL;
+    pub fn SendMessageTimeoutW(
+        hwnd: HWND, msg: UINT, w: usize, l: isize, flags: UINT, timeout: UINT, result: *mut usize,
+    ) -> usize;
 }
 
 pub type WNDENUMPROC = Option<unsafe extern "system" fn(HWND, LPARAM) -> BOOL>;
@@ -174,6 +177,8 @@ pub type WNDENUMPROC = Option<unsafe extern "system" fn(HWND, LPARAM) -> BOOL>;
 #[link(name = "gdi32")]
 extern "system" {
     pub fn CreateRoundRectRgn(x1: c_int, y1: c_int, x2: c_int, y2: c_int, w: c_int, h: c_int) -> isize;
+    pub fn RemoveFontResourceW(path: *const u16) -> BOOL;
+    pub fn AddFontResourceW(path: *const u16) -> i32;
 }
 
 #[link(name = "kernel32")]

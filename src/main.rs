@@ -1,6 +1,7 @@
 mod actions;
 mod detect;
 mod discord;
+mod font;
 mod pe;
 mod prefs;
 mod sidecar;
@@ -23,8 +24,14 @@ fn main() {
     while let Some(a) = pending.take().or_else(|| it.next().cloned()) {
         match a.as_str() {
             "status" | "patch" | "unpatch" | "widget" | "dev" | "premium" | "start"
-            | "prefs-restore" => cmd = a.clone(),
+            | "prefs-restore" | "font" => cmd = a.clone(),
             "on" | "off" if cmd == "dev" || cmd == "premium" => arg_val = Some(a.clone()),
+            "list" | "reset" if cmd == "font" => arg_val = Some(a.clone()),
+            _ if cmd == "font" && (arg_val.is_none() || !a.starts_with("--")) => {
+                // family names contain spaces: join everything non-flag
+                let part = arg_val.take().unwrap_or_default();
+                arg_val = Some(if part.is_empty() { a.clone() } else { format!("{} {}", part, a) });
+            }
             "--no-kill" => opts.no_kill = true,
             "--no-launch" => opts.no_launch = true,
             "--banner" => banner = true,
@@ -38,7 +45,7 @@ fn main() {
                         || matches!(
                             next.as_str(),
                             "status" | "patch" | "unpatch" | "widget" | "dev" | "premium" | "start"
-                                | "prefs-restore"
+                                | "prefs-restore" | "font" | "list" | "reset" | "on" | "off"
                         )
                     {
                         pending = Some(next.clone());
@@ -51,7 +58,7 @@ fn main() {
             "--exe" => exe = it.next().map(PathBuf::from),
             _ => {
                 eprintln!("unknown arg: {}", a);
-                eprintln!("usage: amecord [status|patch|unpatch|premium|dev|start|widget|prefs-restore] [--exe <path>] [--no-kill] [--no-launch] [--msg <text>]");
+                eprintln!("usage: amecord [status|patch|unpatch|premium|dev|font|start|widget|prefs-restore] [--exe <path>] [--no-kill] [--no-launch] [--msg <text>]");
                 std::process::exit(2);
             }
         }
@@ -77,6 +84,7 @@ fn main() {
         "premium" => actions::premium(&exe, &opts, arg_val.as_deref()),
         "start" => actions::start(&exe),
         "prefs-restore" => actions::prefs_restore(&exe, &opts),
+        "font" => actions::font_cmd(&exe, &opts, arg_val.as_deref()),
         _ => unreachable!(),
     };
     if let Err(e) = r {

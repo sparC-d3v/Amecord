@@ -107,6 +107,12 @@ pub fn status(exe: &Path) -> Result<(), String> {
             println!("dev   : {} is_developer check(s) {}", site.dev_sites.len(), states.join(", "));
         }
     }
+    let font_renamed = crate::font::count_embed_renamed(&data);
+    if font_renamed > 0 {
+        println!("font  : patched ({} renamed site(s))", font_renamed);
+    } else {
+        println!("font  : vanilla (gg sans embedded)");
+    }
     let has_own = sidecar::sidecar_path(exe).exists();
     let has_legacy = sidecar::legacy_path(exe).exists();
     if has_own || has_legacy {
@@ -270,19 +276,36 @@ pub fn unpatch(exe: &Path, opts: &Opts) -> Result<(), String> {
     let site = locate(&data)?;
     let (cs, as_) = state_of(&data, &site);
 
+    // font: if the embedded family was renamed, restore it
+    let mut data = data;
+    let font_sites = crate::font::count_embed_renamed(&data);
+    let font_vanilla = font_sites == 0;
+
     let gate_vanilla = cs == St::Original && as_ == St::Original;
     let dev_vanilla = site
         .dev_sites
         .iter()
         .all(|(_f, off)| dev_state(&data, *off) != St::Patched);
-    if !gate_vanilla || !dev_vanilla {
+    if !gate_vanilla || !dev_vanilla || !font_vanilla {
         if cs == St::Unknown || as_ == St::Unknown {
             return Err(format!("unexpected bytes: check={:?} allowed={:?}", cs, as_));
+        }
+        if !font_vanilla {
+            let n = crate::font::restore_embedded(&mut data);
+            println!("[+] embedded font names restored ({} sites)", n);
         }
         let recs = sidecar::read(exe);
         for (name, off, orig) in restore_list(recs, &site, &data) {
             write_at(exe, off, &orig).map_err(|e| format!("write failed: {}", e))?;
             println!("[+] {} restored", name);
+        }
+        if !font_vanilla {
+            write_bytes(exe, &data)?;
+            if let Some(p) = crate::font::registered_font_path() {
+                crate::font::unregister_font(Some(&p));
+                let _ = fs::remove_file(&p);
+                println!("[+] user font unregistered");
+            }
         }
         let _ = fs::remove_file(sidecar::sidecar_path(exe));
         let _ = fs::remove_file(sidecar::legacy_path(exe));
@@ -392,6 +415,107 @@ pub fn start(exe: &Path) -> Result<(), String> {
     discord::launch(exe);
     println!("[ok] discord started");
     show_banner("Amecord Loaded ^^");
+    Ok(())
+}
+
+// ---- fontchanger --------------------------------------------------------
+// discord renders ui text in the embedded "gg sans" font. we rename that
+// embedded family inside the exe and register the user's chosen font under
+// the "gg sans" name, so every request resolves to the user's font.
+
+pub fn font_cmd(exe: &Path, opts: &Opts, arg: Option<&str>) -> Result<(), String> {
+    let dir = data_dir(exe);
+    match arg {
+        None | Some("list") => {
+            println!("installed fonts:");
+            for f in crate::font::list_system_fonts() {
+                println!("  {}", f);
+            }
+            println!("\nusage: amecord font \"<family>\"   # 適用");
+            println!("       amecord font reset        # 戻す");
+            return Ok(());
+        }
+        Some("reset") => {
+            ensure_writable(exe, opts)?;
+            let data = fs::read(exe).map_err(|e| format!("cannot read: {}", e))?;
+            let mut data = data;
+            let n = crate::font::restore_embedded(&mut data);
+            if n > 0 {
+                write_bytes(exe, &data)?;
+                println!("[+] embedded font names restored ({} sites)", n);
+            } else {
+                println!("[i] embedded font names are already original");
+            }
+            if let Some(p) = crate::font::registered_font_path() {
+                crate::font::unregister_font(Some(&p));
+                let _ = fs::remove_file(&p);
+                println!("[+] user font unregistered");
+            }
+            if !opts.no_launch {
+                launch_once(exe);
+                println!("[ok] discord restarted");
+                show_banner("Amecord Loaded ^^ (font reset)");
+            }
+            return Ok(());
+        }
+        Some(family) => {
+            let files = crate::font::find_font_files(family);
+            if std::env::var("AMECORD_DEBUG").is_ok() {
+                eprintln!("[dbg] find_font_files -> {:?}", files);
+            }
+            if files.is_empty() {
+                return Err(format!("font \"{}\" not found in the registry", family));
+            }
+            ensure_writable(exe, opts)?;
+            // build renamed copies
+            let fdir = crate::font::fonts_dir();
+            let mut out_paths = Vec::new();
+            for f in &files {
+                let out = fdir.join(format!(
+                    "{} - {}",
+                    family,
+                    f.file_name().unwrap_or_default().to_string_lossy()
+                ));
+                crate::font::rename_font_file(f, &out, crate::font::GG_SANS)?;
+                out_paths.push(out);
+            }
+            println!("[+] renamed {} font file(s) to family \"{}\"", out_paths.len(), crate::font::GG_SANS);
+
+            // patch the embedded font family inside the exe
+            let data = fs::read(exe).map_err(|e| format!("cannot read: {}", e))?;
+            let mut data = data;
+            let before = crate::font::count_embed_original(&data);
+            let n = crate::font::patch_embedded(&mut data);
+            write_bytes(exe, &data)?;
+            println!("[+] embedded \"gg sans\" renamed to \"{}\" at {} / {} site(s)", crate::font::EMBED_REPLACEMENT, n, before);
+
+            // register
+            let mut registered = false;
+            for p in &out_paths {
+                match crate::font::register_font(p) {
+                    Ok(()) => registered = true,
+                    Err(e) => println!("[!] register {}: {}", p.display(), e),
+                }
+            }
+            if !registered {
+                return Err("font registration failed".into());
+            }
+            println!("[+] font \"{}\" registered as \"{}\"", family, crate::font::GG_SANS);
+
+            if !opts.no_launch {
+                launch_once(exe);
+                println!("[ok] discord restarted");
+                show_banner(&format!("Amecord Loaded ^^ (font: {})", family));
+            }
+            Ok(())
+        }
+    }
+}
+
+fn write_bytes(exe: &Path, data: &[u8]) -> Result<(), String> {
+    let tmp = exe.with_extension("exe.fontmp");
+    fs::write(&tmp, data).map_err(|e| format!("write: {}", e))?;
+    fs::rename(&tmp, exe).map_err(|e| format!("replace: {}", e))?;
     Ok(())
 }
 
