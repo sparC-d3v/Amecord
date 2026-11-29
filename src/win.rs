@@ -48,6 +48,15 @@ pub const IDC_ARROW: u16 = 32512;
 pub const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
 pub const DWMWCP_ROUND: u32 = 2;
 
+pub const WS_CHILD: DWORD = 0x4000_0000;
+
+pub const HWND_TOP: isize = 0;
+pub const SWP_NOMOVE: UINT = 0x2;
+pub const SWP_NOSIZE: UINT = 0x1;
+
+pub const TH32CS_SNAPPROCESS: DWORD = 0x2;
+pub const INVALID_HANDLE_VALUE: isize = -1;
+
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
 pub struct RECT {
@@ -108,6 +117,20 @@ pub struct TRACKMOUSEEVENT {
 
 pub const TME_LEAVE: DWORD = 2;
 
+#[repr(C)]
+pub struct PROCESSENTRY32W {
+    pub dwSize: DWORD,
+    pub cntUsage: DWORD,
+    pub th32ProcessID: DWORD,
+    pub th32DefaultHeapID: usize,
+    pub th32ModuleID: DWORD,
+    pub cntThreads: DWORD,
+    pub th32ParentProcessID: DWORD,
+    pub pcPriClassBase: isize,
+    pub dwFlags: DWORD,
+    pub szExeFile: [u16; 260],
+}
+
 #[link(name = "user32")]
 extern "system" {
     pub fn RegisterClassW(lp: *const WNDCLASSW) -> u16;
@@ -137,6 +160,28 @@ extern "system" {
     pub fn TrackMouseEvent(tme: *mut TRACKMOUSEEVENT) -> BOOL;
     pub fn SetTimer(hwnd: HWND, id: usize, ms: u32, f: usize) -> usize;
     pub fn GetModuleHandleW(name: *const u16) -> isize;
+    pub fn EnumWindows(cb: WNDENUMPROC, lparam: LPARAM) -> BOOL;
+    pub fn GetWindowThreadProcessId(hwnd: HWND, pid: *mut DWORD) -> DWORD;
+    pub fn IsWindowVisible(hwnd: HWND) -> BOOL;
+    pub fn GetClientRect(hwnd: HWND, rc: *mut RECT) -> BOOL;
+    pub fn SetParent(child: HWND, parent: HWND) -> HWND;
+    pub fn SetWindowPos(hwnd: HWND, after: HWND, x: c_int, y: c_int, w: c_int, h: c_int, flags: UINT) -> BOOL;
+    pub fn SetWindowRgn(hwnd: HWND, rgn: isize, redraw: BOOL) -> BOOL;
+}
+
+pub type WNDENUMPROC = Option<unsafe extern "system" fn(HWND, LPARAM) -> BOOL>;
+
+#[link(name = "gdi32")]
+extern "system" {
+    pub fn CreateRoundRectRgn(x1: c_int, y1: c_int, x2: c_int, y2: c_int, w: c_int, h: c_int) -> isize;
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    pub fn CreateToolhelp32Snapshot(flags: DWORD, pid: DWORD) -> isize;
+    pub fn Process32FirstW(snap: isize, entry: *mut PROCESSENTRY32W) -> BOOL;
+    pub fn Process32NextW(snap: isize, entry: *mut PROCESSENTRY32W) -> BOOL;
+    pub fn CloseHandle(h: isize) -> BOOL;
 }
 
 #[link(name = "gdi32")]

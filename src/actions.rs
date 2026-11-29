@@ -33,10 +33,12 @@ fn show_widget(msg: &str) {
 }
 
 fn show_banner(msg: &str) {
+    // draw it inside discord itself; falls back to the screen banner if the
+    // app window never shows up
     let _ = std::env::current_exe().and_then(|me| {
         std::process::Command::new(me)
             .arg("widget")
-            .arg("--banner")
+            .arg("--in-app")
             .arg("--msg")
             .arg(msg)
             .spawn()

@@ -16,6 +16,7 @@ fn main() {
     let mut exe: Option<PathBuf> = None;
     let mut msg = String::new();
     let mut banner = false;
+    let mut in_app = false;
     let mut opts = actions::Opts { no_kill: false, no_launch: false };
     let mut it = args.iter().skip(1).peekable();
     let mut pending: Option<String> = None;
@@ -27,6 +28,7 @@ fn main() {
             "--no-kill" => opts.no_kill = true,
             "--no-launch" => opts.no_launch = true,
             "--banner" => banner = true,
+            "--in-app" => in_app = true,
             "--msg" => {
                 // swallow everything up to the next flag so "Amecord patched ^^"
                 // survives sloppy quoting
@@ -63,7 +65,9 @@ fn main() {
         "patch" => actions::patch(&exe, &opts),
         "unpatch" => actions::unpatch(&exe, &opts),
         "widget" => {
-            if banner {
+            if in_app {
+                widget::banner_in_discord(&msg, 30_000)
+            } else if banner {
                 widget::banner(&msg)
             } else {
                 widget::show(&msg)

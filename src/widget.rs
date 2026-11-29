@@ -375,3 +375,119 @@ pub fn banner(msg: &str) -> Result<(), String> {
     let y = wa.top + 8;
     run_window(BANNER_W, BANNER_H, x, y, 4_000)
 }
+
+thread_local! {
+    static ENUMED: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
+}
+
+/// largest visible top-level window belonging to `pid`
+fn main_window_of_pid(pid: u32) -> Option<isize> {
+    unsafe extern "system" fn cb(hwnd: isize, _l: isize) -> i32 {
+        let mut pid: u32 = 0;
+        unsafe {
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            let want = ENUMED.with_borrow(|v| v.first().copied().unwrap_or(0));
+            if pid as isize == want && IsWindowVisible(hwnd) != 0 {
+                ENUMED.with_borrow_mut(|v| v.push(hwnd));
+            }
+        }
+        1
+    }
+    // stash the pid in slot 0
+    ENUMED.with_borrow_mut(|v| {
+        v.clear();
+        v.push(pid as isize);
+    });
+    unsafe {
+        EnumWindows(Some(cb), 0);
+    }
+    let mut best: Option<(isize, i64)> = None;
+    ENUMED.with_borrow(|v| {
+        for &h in v.iter().skip(1) {
+            let mut rc = RECT::default();
+            unsafe { GetClientRect(h, &mut rc) };
+            let area = (rc.right - rc.left) as i64 * (rc.bottom - rc.top) as i64;
+            if area > 100_000 && best.map(|(_, a)| area > a).unwrap_or(true) {
+                best = Some((h, area));
+            }
+        }
+    });
+    best.map(|(h, _)| h)
+}
+
+/// draw the banner INSIDE discord: a child window parented to discord's main
+/// window, top center. it moves with the app and dies with it.
+pub fn banner_in_discord(msg: &str, wait_ms: u32) -> Result<(), String> {
+    UI.with_borrow_mut(|ui| {
+        ui.mode = Mode::Banner;
+        ui.msg = msg.to_string();
+        ui.items = Vec::new();
+        ui.font_item = make_font(-14, 600);
+    });
+
+    // wait for discord's window to exist
+    let mut parent = None;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(wait_ms as u64);
+    while parent.is_none() && std::time::Instant::now() < deadline {
+        if let Some(pid) = crate::discord::find_pid() {
+            parent = main_window_of_pid(pid);
+        }
+        if parent.is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    }
+    let parent = parent.ok_or("discord window not found")?;
+
+    let mut rc = RECT::default();
+    unsafe {
+        GetClientRect(parent, &mut rc);
+    }
+    let bw = 420;
+    let bh = 40;
+    let x = ((rc.right - rc.left) - bw) / 2;
+    let y = 10;
+
+    unsafe {
+        let inst = GetModuleHandleW(std::ptr::null());
+        let class = wide("amecord_widget");
+        let wc = WNDCLASSW {
+            style: 0,
+            lpfnWndProc: Some(wndproc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: inst,
+            hIcon: 0,
+            hCursor: LoadCursorW(0, IDC_ARROW),
+            hbrBackground: 0,
+            lpszMenuName: std::ptr::null(),
+            lpszClassName: class.as_ptr(),
+        };
+        RegisterClassW(&wc);
+
+        let hwnd = CreateWindowExW(
+            0,
+            class.as_ptr(),
+            wide("amecord").as_ptr(),
+            WS_CHILD | WS_VISIBLE,
+            x, y, bw, bh,
+            0, 0, inst, std::ptr::null_mut(),
+        );
+        if hwnd == 0 {
+            return Err("CreateWindowExW (child) failed".into());
+        }
+        SetParent(hwnd, parent);
+        // rounded corners via region (dwm rounding is top-level only)
+        let rgn = CreateRoundRectRgn(0, 0, bw + 1, bh + 1, 16, 16);
+        SetWindowRgn(hwnd, rgn, 1);
+        SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+        UpdateWindow(hwnd);
+        SetTimer(hwnd, 1, 5_000, 0);
+
+        let mut m: MSG = std::mem::zeroed();
+        while GetMessageW(&mut m, 0, 0, 0) > 0 {
+            TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+    }
+    Ok(())
+}

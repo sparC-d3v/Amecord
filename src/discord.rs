@@ -25,6 +25,36 @@ pub fn kill() {
         .output();
 }
 
+/// find the pid of a running Discord.exe process
+pub fn find_pid() -> Option<u32> {
+    use crate::win::*;
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut found = None;
+        if Process32FirstW(snap, &mut entry) != 0 {
+            loop {
+                let name = String::from_utf16_lossy(
+                    &entry.szExeFile.iter().take_while(|c| **c != 0).map(|c| *c).collect::<Vec<_>>(),
+                );
+                if name.eq_ignore_ascii_case("Discord.exe") {
+                    found = Some(entry.th32ProcessID);
+                    break;
+                }
+                if Process32NextW(snap, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snap);
+        found
+    }
+}
+
 pub fn launch(exe: &Path) {
     let _ = Command::new(exe).spawn();
 }
