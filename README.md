@@ -7,24 +7,23 @@ Discordの新クライアント(Phoenix)に出る「This app isn't available for
 ## 使い方
 
 ```
-amecord patch     # パッチ適用、Discordが起きてたら再起動する
-amecord unpatch   # 元に戻す、同じく再起動
-amecord dev on    # 開発者パネル(実験/ビルド上書き/Premium Type Override等)を解放
-amecord dev off   # 戻す
-amecord status    # 状態を見るだけ
+amecord patch      # ゲート+開発者チェックのパッチ、Discord再起動、右下にウィジェット
+amecord unpatch    # 全部元に戻す
+amecord premium on # クライアント側Nitro機能(カスタムテーマ等)を解放
+amecord premium off
+amecord start      # Discordを起動、上部に"Amecord Loaded ^^"
+amecord status     # 状態確認
 ```
 
-パッチするときDiscordが起きていたら勝手に終了させて、終わったら起き直します。画面の右下にAmecordの小さいウィジェットが出て、そこから設定フォルダとテーマフォルダを開けます(フォーカスは奪わないのでゲーム中でも邪魔にならないはず)。15秒で勝手に消えます。
+`patch` / `premium` はDiscord起動中だと一度終了させてから続けます(それが嫌なら `--no-kill`、ただしその場合起動中は中断されます)。画面上部に「Amecord Loaded ^^」のバナー、右下に設定フォルダ/テーマフォルダを開ける小ウィジェットが出ます。どちらもフォーカスを奪いません。
 
-`dev on` はバイナリを触らず、クライアント内蔵の開発者オプション設定(`libdiscord.developer_options`)を有効にするだけ。開発者設定に「Premium Type Override」が出るので、そこを Nitro Standard にすると外観のカスタムテーマエディタが使えます(クライアントローカル機能)。
+`premium on` はクライアント内蔵のローカルオーバーライド(`libdiscord.premium_type_override = tier_2`)を有効にするだけです。カスタムテーマなどクライアント側のNitro機能が使えるようになります。サーバー側の特典は別です。
 
-unpatchはサイドカーなしでも動きます。パッチが上書きするのは2つの関数の先頭数バイトだけで、その元のバイトはシグネチャが一致する全てのビルドで同じなので、どのバージョンでpatchしても `unpatch` 一発で戻せます。
-
-exeの場所を変えたいときは `--exe <path>` 。検証用に `--no-kill` と `--no-launch` もあります。
+unpatchはサイドカーなしでも動きます。パッチが上書きするのは各関数の先頭数バイトだけで、その元のバイトはシグネチャが一致する全てのビルドで同じなので、どのバージョンでpatchしても `unpatch` 一発で戻せます。
 
 ## テーマ
 
-`%LOCALAPPDATA%\DiscordPhoenix\themes\` にカスタムCSSを置く場所を用意してあります(ウィジェットの「テーマフォルダを開く」から開けます)。Phoenixネイティブ版への自動適用は開発中です。まずは `dev on` → 外観のカスタムテーマエディタでどうなるかを試してください。
+外観設定のカスタムテーマエディタを `premium on` で解放できます。`%LOCALAPPDATA%\DiscordPhoenix\themes\` はテーマファイル置き場として用意済み(自動適用は開発中)。
 
 ## ビルド
 

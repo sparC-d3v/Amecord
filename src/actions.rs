@@ -32,6 +32,17 @@ fn show_widget(msg: &str) {
     }
 }
 
+fn show_banner(msg: &str) {
+    let _ = std::env::current_exe().and_then(|me| {
+        std::process::Command::new(me)
+            .arg("widget")
+            .arg("--banner")
+            .arg("--msg")
+            .arg(msg)
+            .spawn()
+    });
+}
+
 /// discord は多重起動できないので、既に動いてたら起動しない
 fn launch_once(exe: &Path) {
     if !discord::running() {
@@ -190,6 +201,7 @@ pub fn patch(exe: &Path, opts: &Opts) -> Result<(), String> {
     if !opts.no_launch {
         launch_once(exe);
         println!("[ok] discord started");
+        show_banner("Amecord Loaded ^^");
         show_widget("Amecord patched ^^");
     }
     Ok(())
@@ -288,5 +300,61 @@ pub fn dev(arg: Option<&str>) -> Result<(), String> {
             println!("[i] discord を再起動すると反映されます");
         }
     }
+    Ok(())
+}
+
+// ---- client-side nitro unlock (themes etc) -----------------------------
+// the appearance settings gate custom themes behind nitro. the client has a
+// built-in local override (the same one the hidden developer panel uses):
+// libdiscord.premium_type_override = tier_2 (Nitro Standard). writing that
+// pref unlocks every client-side nitro feature without touching the exe.
+// server side perks stay server side, of course.
+
+const PREMIUM_KEY: &str = "libdiscord.premium_type_override";
+
+pub fn premium(exe: &Path, opts: &Opts, arg: Option<&str>) -> Result<(), String> {
+    let cur = crate::prefs::get(PREMIUM_KEY).unwrap_or_else(|| "(unset)".into());
+    match arg {
+        None => {
+            println!("{} = {}", PREMIUM_KEY, cur);
+            return Ok(());
+        }
+        Some(v) if v != "on" && v != "off" => {
+            return Err("usage: amecord premium [on|off]".into());
+        }
+        _ => {}
+    }
+    let want = arg == Some("on");
+
+    ensure_writable(exe, opts)?;
+    if want {
+        crate::prefs::set(PREMIUM_KEY, "\"tier_2\"").map_err(|e| format!("prefs: {}", e))?;
+        println!("[+] {} = tier_2 (Nitro Standard, local)", PREMIUM_KEY);
+    } else {
+        crate::prefs::remove(PREMIUM_KEY).map_err(|e| format!("prefs: {}", e))?;
+        println!("[+] {} removed", PREMIUM_KEY);
+    }
+
+    if !opts.no_launch {
+        launch_once(exe);
+        println!("[ok] discord started");
+        show_banner(if want {
+            "Amecord Loaded ^^ (nitro: local)"
+        } else {
+            "Amecord Loaded ^^ (nitro: off)"
+        });
+    }
+    Ok(())
+}
+
+/// just start discord with the loaded banner
+pub fn start(exe: &Path) -> Result<(), String> {
+    if discord::running() {
+        println!("discord is already running");
+        return Ok(());
+    }
+    discord::launch(exe);
+    println!("[ok] discord started");
+    show_banner("Amecord Loaded ^^");
     Ok(())
 }

@@ -12,25 +12,30 @@ use std::path::PathBuf;
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mut cmd = "status".to_string();
-    let mut dev_arg: Option<String> = None;
+    let mut arg_val: Option<String> = None;
     let mut exe: Option<PathBuf> = None;
     let mut msg = String::new();
+    let mut banner = false;
     let mut opts = actions::Opts { no_kill: false, no_launch: false };
     let mut it = args.iter().skip(1).peekable();
     let mut pending: Option<String> = None;
     while let Some(a) = pending.take().or_else(|| it.next().cloned()) {
         match a.as_str() {
-            "status" | "patch" | "unpatch" | "widget" | "dev" => cmd = a.clone(),
-            "on" | "off" if cmd == "dev" => dev_arg = Some(a.clone()),
+            "status" | "patch" | "unpatch" | "widget" | "dev" | "premium" | "start" => cmd = a.clone(),
+            "on" | "off" if cmd == "dev" || cmd == "premium" => arg_val = Some(a.clone()),
             "--no-kill" => opts.no_kill = true,
             "--no-launch" => opts.no_launch = true,
+            "--banner" => banner = true,
             "--msg" => {
                 // swallow everything up to the next flag so "Amecord patched ^^"
                 // survives sloppy quoting
                 let mut parts: Vec<String> = Vec::new();
                 while let Some(next) = it.next() {
                     if next.starts_with("--")
-                        || matches!(next.as_str(), "status" | "patch" | "unpatch" | "widget" | "dev")
+                        || matches!(
+                            next.as_str(),
+                            "status" | "patch" | "unpatch" | "widget" | "dev" | "premium" | "start"
+                        )
                     {
                         pending = Some(next.clone());
                         break;
@@ -42,7 +47,7 @@ fn main() {
             "--exe" => exe = it.next().map(PathBuf::from),
             _ => {
                 eprintln!("unknown arg: {}", a);
-                eprintln!("usage: amecord [status|patch|unpatch|dev|widget] [--exe <path>] [--no-kill] [--no-launch] [--msg <text>]");
+                eprintln!("usage: amecord [status|patch|unpatch|premium|dev|start|widget] [--exe <path>] [--no-kill] [--no-launch] [--msg <text>]");
                 std::process::exit(2);
             }
         }
@@ -55,8 +60,16 @@ fn main() {
         "status" => actions::status(&exe),
         "patch" => actions::patch(&exe, &opts),
         "unpatch" => actions::unpatch(&exe, &opts),
-        "widget" => widget::show(&msg),
-        "dev" => actions::dev(dev_arg.as_deref()),
+        "widget" => {
+            if banner {
+                widget::banner(&msg)
+            } else {
+                widget::show(&msg)
+            }
+        }
+        "dev" => actions::dev(arg_val.as_deref()),
+        "premium" => actions::premium(&exe, &opts, arg_val.as_deref()),
+        "start" => actions::start(&exe),
         _ => unreachable!(),
     };
     if let Err(e) = r {

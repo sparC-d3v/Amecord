@@ -141,3 +141,62 @@ pub fn set(key: &str, value: &str) -> Result<(), String> {
     fs::rename(&tmp, &path).map_err(|e| format!("rename: {}", e))?;
     Ok(())
 }
+
+/// remove a key entirely (used for overrides we want cleared)
+pub fn remove(key: &str) -> Result<(), String> {
+    let path = prefs_path();
+    let txt = fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {}", path.display(), e))?;
+    let needle = format!("\"{}\"", key);
+    let Some(p) = txt.find(&needle) else { return Ok(()) };
+
+    // line start
+    let line_start = txt[..p].rfind('\n').map(|n| n + 1).unwrap_or(0);
+    // value end: first unescaped quote after the colon
+    let bytes = txt.as_bytes();
+    let mut i = p + needle.len();
+    while i < bytes.len() && bytes[i] != b':' {
+        i += 1;
+    }
+    while i < bytes.len() && (bytes[i] as char).is_whitespace() {
+        i += 1;
+    }
+    if i < bytes.len() && bytes[i] == b'"' {
+        i += 1;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'\\' => i += 2,
+                b'"' => {
+                    i += 1;
+                    break;
+                }
+                _ => i += 1,
+            }
+        }
+    }
+    // eat trailing comma or keep it balanced: if next non-ws is ',', drop it
+    while i < bytes.len() && (bytes[i] as char).is_whitespace() {
+        i += 1;
+    }
+    if i < bytes.len() && bytes[i] == b',' {
+        i += 1;
+        while i < bytes.len() && ((bytes[i] as char) == '\r' || (bytes[i] as char) == '\n' || (bytes[i] as char) == ' ') {
+            i += 1;
+        }
+    } else {
+        // key was last in the object: drop the preceding comma instead
+        let head = txt[..line_start].trim_end();
+        if head.ends_with(',') {
+            let cut = head.len() - 1;
+            let out = format!("{}\n{}", &txt[..cut], &txt[i..]);
+            let tmp = path.with_extension("json.tmp");
+            fs::write(&tmp, out).map_err(|e| format!("write: {}", e))?;
+            fs::rename(&tmp, &path).map_err(|e| format!("rename: {}", e))?;
+            return Ok(());
+        }
+    }
+    let out = format!("{}{}", &txt[..line_start], &txt[i..]);
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, out).map_err(|e| format!("write: {}", e))?;
+    fs::rename(&tmp, &path).map_err(|e| format!("rename: {}", e))?;
+    Ok(())
+}
