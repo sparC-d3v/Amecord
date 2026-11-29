@@ -56,7 +56,7 @@ fn main() {
         "patch" => actions::patch(&exe, &opts),
         "unpatch" => actions::unpatch(&exe, &opts),
         "widget" => widget::show(&msg),
-        "dev" => actions::dev(&exe, &opts, dev_arg.as_deref()),
+        "dev" => actions::dev(dev_arg.as_deref()),
         _ => unreachable!(),
     };
     if let Err(e) = r {

@@ -32,12 +32,21 @@ pub const PATCH_ALLOWED: [u8; 3] = [0xB0, 0x01, 0xC3];
 pub const ORIG_CHECK: [u8; 6] = [0x41, 0x57, 0x41, 0x56, 0x56, 0x57];
 pub const ORIG_ALLOWED: [u8; 3] = [0x56, 0x48, 0x83];
 
+// is_developer fn prologue: push rbp; push rsi; push rdi; sub rsp,0x50;
+// lea rbp,[rsp+0x50]; mov [rbp-8],-2; mov rdi,[rcx]; lea rcx,[rdi+0x658]
+pub const PROLOGUE_DEV: [u8; 23] = [
+    0x55, 0x56, 0x57, 0x48, 0x83, 0xEC, 0x50, 0x48, 0x8D, 0x6C, 0x24, 0x50, 0x48, 0xC7, 0x45, 0xF8,
+    0xFE, 0xFF, 0xFF, 0xFF, 0x48, 0x8B, 0x39,
+];
+
 pub struct Site {
     pub rule0_off: usize,
     pub check_fn: (u32, u32),
     pub allowed_fn: (u32, u32),
     pub check_off: usize,
     pub allowed_off: usize,
+    /// every is_developer-shaped check: (fn rva range, file offset of the jne)
+    pub dev_sites: Vec<((u32, u32), usize)>,
 }
 
 #[derive(PartialEq, Debug, Clone, Copy)]
@@ -203,12 +212,51 @@ pub fn locate(data: &[u8]) -> Result<Site, String> {
     }
     let allowed_fn = allowed_fn.ok_or("allowed fn not found")?;
 
+    // is_developer-shaped checks: prologue, call, mov sil,1, cmp byte
+    // [rax+disp32],0, jne rel32 (0F 85). this build has two (flags +0x240 /
+    // +0x241). turning each jne into an unconditional jmp makes the check
+    // always return true (developer mode). the scan must recognize BOTH the
+    // original (0F 85) and our patched (E9 .. 90) forms, otherwise a patched
+    // site would go invisible and never get restored.
+    let mut dev_sites: Vec<((u32, u32), usize)> = Vec::new();
+    for s in &pe.sections {
+        if !Pe::is_exec(s) {
+            continue;
+        }
+        let (rsize, praw) = (s.rsize as usize, s.praw as usize);
+        if rsize < 80 {
+            continue;
+        }
+        let mut i = 0usize;
+        while i + 80 <= rsize {
+            let jne_orig = data[praw + i + 0x2D] == 0x0F && data[praw + i + 0x2E] == 0x85;
+            let jne_patched = data[praw + i + 0x2D] == 0xE9
+                && data[praw + i + 0x32] == 0x90;
+            if data[praw + i..praw + i + 23] == PROLOGUE_DEV
+                && data[praw + i + 0x1E] == 0xE8
+                && data[praw + i + 0x23] == 0x40
+                && data[praw + i + 0x24] == 0xB6
+                && data[praw + i + 0x25] == 0x01
+                && data[praw + i + 0x26] == 0x80
+                && data[praw + i + 0x27] == 0xB8
+                && data[praw + i + 0x2C] == 0x00
+                && (jne_orig || jne_patched)
+            {
+                if let Some(fb) = func_bounds(&funcs, s.va + i as u32) {
+                    dev_sites.push((fb, praw + i + 0x2D));
+                }
+            }
+            i += 1;
+        }
+    }
+
     Ok(Site {
         rule0_off: rule0,
         check_fn,
         allowed_fn,
         check_off: pe.rva_to_off(check_fn.0).unwrap(),
         allowed_off: pe.rva_to_off(allowed_fn.0).unwrap(),
+        dev_sites,
     })
 }
 

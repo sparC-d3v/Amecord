@@ -1,7 +1,8 @@
-// status / patch / unpatch
+// status / patch / unpatch / dev
 
 use crate::detect::{
-    find_from, locate, state_of, St, BUILD_TAG, ORIG_ALLOWED, ORIG_CHECK, PATCH_ALLOWED, PATCH_CHECK,
+    find_from, locate, state_of, Site, St, BUILD_TAG, ORIG_ALLOWED, ORIG_CHECK, PATCH_ALLOWED,
+    PATCH_CHECK,
 };
 use crate::discord;
 use crate::sidecar::{self, Rec, SIDECAR};
@@ -10,7 +11,7 @@ use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 
 pub struct Opts {
-    pub no_kill: bool,   // never kill discord
+    pub no_kill: bool,   // don't close discord even if it locks the exe
     pub no_launch: bool, // don't start discord afterwards
 }
 
@@ -31,53 +32,36 @@ fn show_widget(msg: &str) {
     }
 }
 
-// ---- dev panel unlocker -----------------------------------------------
-// the developer settings panel (experiments, build overrides, premium type
-// override, ...) reads the bool pref libdiscord.developer_options. this just
-// flips that pref and restarts discord - no binary patch involved.
-
-const DEV_KEY: &str = "libdiscord.developer_options";
-
-pub fn dev(exe: &Path, opts: &Opts, arg: Option<&str>) -> Result<(), String> {
-    let cur = crate::prefs::get(DEV_KEY).unwrap_or_else(|| "(unset)".into());
-    match arg {
-        None => {
-            println!("{} = {}", DEV_KEY, cur);
-            return Ok(());
-        }
-        Some(v) if v != "on" && v != "off" => {
-            return Err("usage: amecord dev [on|off]".into());
-        }
-        _ => {}
-    }
-    let want = arg == Some("on");
-
-    let was_locked = discord::locked(exe);
-    if was_locked {
-        if opts.no_kill {
-            return Err("target exe is locked (Discord running from it, --no-kill set)".into());
-        }
-        println!("closing Discord ...");
-        discord::kill();
-        if !discord::wait_unlock(exe, 15) {
-            return Err("Discord.exe still locks the file".into());
-        }
-    }
-
-    crate::prefs::set(DEV_KEY, if want { "true" } else { "false" })
-        .map_err(|e| format!("prefs: {}", e))?;
-    println!("[+] {} = {}", DEV_KEY, want);
-
-    if !opts.no_launch {
+/// discord は多重起動できないので、既に動いてたら起動しない
+fn launch_once(exe: &Path) {
+    if !discord::running() {
         discord::launch(exe);
-        println!("[ok] discord restarted");
-        show_widget(if want {
-            "dev options ON - check settings"
-        } else {
-            "dev options OFF"
-        });
+    }
+}
+
+/// close discord when it locks the exe (this is the normal patch flow; the
+/// user asked for patch -> restart). --no-kill opts out.
+fn ensure_writable(exe: &Path, opts: &Opts) -> Result<(), String> {
+    if !discord::locked(exe) {
+        return Ok(());
+    }
+    if opts.no_kill {
+        return Err("Discord が起動中です (--no-kill)".into());
+    }
+    println!("closing Discord ...");
+    discord::kill();
+    if !discord::wait_unlock(exe, 30) {
+        return Err("Discord.exe still locks the file".into());
     }
     Ok(())
+}
+
+fn dev_state(data: &[u8], off: usize) -> St {
+    match data[off] {
+        0x0F => St::Original,  // jne rel32
+        0xE9 => St::Patched,   // jmp rel32
+        _ => St::Unknown,
+    }
 }
 
 pub fn status(exe: &Path) -> Result<(), String> {
@@ -95,6 +79,17 @@ pub fn status(exe: &Path) -> Result<(), String> {
         "gate  : variant-check @ rva 0x{:X} [{:?}], allowed @ rva 0x{:X} [{:?}]",
         site.check_fn.0, cs, site.allowed_fn.0, as_
     );
+    match site.dev_sites.len() {
+        0 => println!("dev   : not found in this build (skipped)"),
+        _ => {
+            let states: Vec<String> = site
+                .dev_sites
+                .iter()
+                .map(|(f, off)| format!("0x{:X}[{:?}]", f.0, dev_state(&data, *off)))
+                .collect();
+            println!("dev   : {} is_developer check(s) {}", site.dev_sites.len(), states.join(", "));
+        }
+    }
     let has_own = sidecar::sidecar_path(exe).exists();
     let has_legacy = sidecar::legacy_path(exe).exists();
     if has_own || has_legacy {
@@ -115,48 +110,66 @@ pub fn status(exe: &Path) -> Result<(), String> {
 }
 
 pub fn patch(exe: &Path, opts: &Opts) -> Result<(), String> {
-    let was_locked = discord::locked(exe);
-    if was_locked {
-        if opts.no_kill {
-            return Err("target exe is locked (Discord running from it, --no-kill set)".into());
-        }
-        println!("closing Discord ...");
-        discord::kill();
-        if !discord::wait_unlock(exe, 15) {
-            return Err("Discord.exe still locks the file".into());
-        }
-    }
+    ensure_writable(exe, opts)?;
 
     let data = fs::read(exe).map_err(|e| format!("cannot read {}: {}", exe.display(), e))?;
     let site = locate(&data)?;
-    let (cs, as_) = state_of(&data, &site);
-    if cs == St::Patched && as_ == St::Patched {
-        println!("already patched");
-        if was_locked && !opts.no_launch {
-            discord::launch(exe);
-        }
-        return Ok(());
-    }
-    if cs != St::Original || as_ != St::Original {
-        return Err(format!("unexpected bytes: check={:?} allowed={:?}", cs, as_));
+    let (cs, _as_) = state_of(&data, &site);
+    if cs != St::Original && cs != St::Patched {
+        return Err(format!("unexpected gate bytes: check={:?}", cs));
     }
 
-    let recs = vec![
-        Rec {
+    let mut recs: Vec<Rec> = Vec::new();
+    if cs == St::Original {
+        recs.push(Rec {
             name: "variant-check".into(),
             off: site.check_off,
             rva: site.check_fn.0,
             orig: data[site.check_off..site.check_off + 6].to_vec(),
             new: PATCH_CHECK.to_vec(),
-        },
-        Rec {
+        });
+        recs.push(Rec {
             name: "allowed-wrapper".into(),
             off: site.allowed_off,
             rva: site.allowed_fn.0,
             orig: data[site.allowed_off..site.allowed_off + 3].to_vec(),
             new: PATCH_ALLOWED.to_vec(),
-        },
-    ];
+        });
+    }
+
+    // dev unlock: turn every is_developer jne rel32 into an unconditional jmp.
+    // jne is 6 bytes (0F 85 rel32); jmp rel32 is 5 (E9 rel32) so we emit
+    // E9 (rel+1) + a padding nop.
+    let mut dev_skipped = 0;
+    for (f, off) in &site.dev_sites {
+        match dev_state(&data, *off) {
+            St::Original => {
+                let rel = i32::from_le_bytes(data[off + 2..off + 6].try_into().unwrap());
+                let mut new = Vec::with_capacity(6);
+                new.push(0xE9);
+                new.extend_from_slice(&(rel.wrapping_add(1)).to_le_bytes());
+                new.push(0x90);
+                recs.push(Rec {
+                    name: "dev-unlock".into(),
+                    off: *off,
+                    rva: f.0,
+                    orig: data[*off..*off + 6].to_vec(),
+                    new,
+                });
+            }
+            St::Patched => {}
+            St::Unknown => dev_skipped += 1,
+        }
+    }
+
+    if recs.is_empty() {
+        println!("already patched");
+        if !opts.no_launch {
+            launch_once(exe);
+        }
+        return Ok(());
+    }
+
     for r in &recs {
         write_at(exe, r.off, &r.new).map_err(|e| format!("write failed: {}", e))?;
         println!(
@@ -168,73 +181,80 @@ pub fn patch(exe: &Path, opts: &Opts) -> Result<(), String> {
             sidecar::hex(&r.new)
         );
     }
+    if dev_skipped > 0 {
+        println!("[!] dev-unlock: {} site(s) had unexpected bytes, skipped", dev_skipped);
+    }
     sidecar::write(exe, &recs).map_err(|e| format!("sidecar: {}", e))?;
     println!("[ok] patched");
 
     if !opts.no_launch {
-        discord::launch(exe);
-        println!("[ok] discord restarted");
+        launch_once(exe);
+        println!("[ok] discord started");
         show_widget("Amecord patched ^^");
     }
     Ok(())
 }
 
-/// restore the original prologues. works without a sidecar: the patch only
-/// ever overwrites the first bytes of the two functions, and those bytes are
-/// the same on every build the signatures match.
-fn restore_orig(recs: Option<Vec<Rec>>, site: &crate::detect::Site, data: &[u8]) -> Vec<(String, usize, Vec<u8>)> {
+/// restore the original bytes. works without a sidecar: every patch only
+/// overwrites bytes whose original values are known constants, and the sites
+/// are re-found by signature each run.
+fn restore_list(recs: Option<Vec<Rec>>, site: &Site, data: &[u8]) -> Vec<(String, usize, Vec<u8>)> {
     let mut out = Vec::new();
-    // check fn
-    let from_sidecar = recs.as_ref().and_then(|rs| {
-        rs.iter().find(|r| r.off == site.check_off && r.orig.len() == 6 && data[r.off..r.off + 6] == PATCH_CHECK[..])
-            .map(|r| r.orig.clone())
-    });
+
+    let pick = |name: &str| -> Option<Vec<u8>> {
+        recs.as_ref().and_then(|rs| {
+            rs.iter()
+                .find(|r| r.name == name && data[r.off..r.off + r.orig.len()] == r.orig[..])
+                .map(|r| r.orig.clone())
+        })
+    };
+
     out.push((
         "variant-check".into(),
         site.check_off,
-        from_sidecar.unwrap_or_else(|| ORIG_CHECK.to_vec()),
+        pick("variant-check").unwrap_or_else(|| ORIG_CHECK.to_vec()),
     ));
-    // allowed fn
-    let from_sidecar = recs.as_ref().and_then(|rs| {
-        rs.iter().find(|r| r.off == site.allowed_off && r.orig.len() == 3 && data[r.off..r.off + 3] == PATCH_ALLOWED[..])
-            .map(|r| r.orig.clone())
-    });
     out.push((
         "allowed-wrapper".into(),
         site.allowed_off,
-        from_sidecar.unwrap_or_else(|| ORIG_ALLOWED.to_vec()),
+        pick("allowed-wrapper").unwrap_or_else(|| ORIG_ALLOWED.to_vec()),
     ));
+    for (_f, off) in &site.dev_sites {
+        if data[*off] == 0xE9 && off + 6 <= data.len() {
+            // recover the original jne rel32 from our jmp: rel_jmp = rel_jne + 1
+            let rel_jmp = i32::from_le_bytes(data[off + 1..off + 5].try_into().unwrap());
+            let mut orig = vec![0x0F, 0x85];
+            orig.extend_from_slice(&(rel_jmp.wrapping_sub(1)).to_le_bytes());
+            out.push(("dev-unlock".into(), *off, orig));
+        }
+    }
     out
 }
 
 pub fn unpatch(exe: &Path, opts: &Opts) -> Result<(), String> {
-    let was_locked = discord::locked(exe);
-    if was_locked {
-        if opts.no_kill {
-            return Err("target exe is locked (Discord running from it, --no-kill set)".into());
-        }
-        println!("closing Discord ...");
-        discord::kill();
-        if !discord::wait_unlock(exe, 15) {
-            return Err("Discord.exe still locks the file".into());
-        }
-    }
+    ensure_writable(exe, opts)?;
 
     let data = fs::read(exe).map_err(|e| format!("cannot read: {}", e))?;
     let site = locate(&data)?;
     let (cs, as_) = state_of(&data, &site);
-    if cs == St::Original && as_ == St::Original {
+
+    let gate_vanilla = cs == St::Original && as_ == St::Original;
+    let dev_vanilla = site
+        .dev_sites
+        .iter()
+        .all(|(_f, off)| dev_state(&data, *off) != St::Patched);
+    if gate_vanilla && dev_vanilla {
         println!("already vanilla");
         let _ = fs::remove_file(sidecar::sidecar_path(exe));
         let _ = fs::remove_file(sidecar::legacy_path(exe));
         return Ok(());
     }
-    if cs != St::Patched || as_ != St::Patched {
+    if cs == St::Unknown || as_ == St::Unknown {
         return Err(format!("unexpected bytes: check={:?} allowed={:?}", cs, as_));
     }
 
     let recs = sidecar::read(exe);
-    for (name, off, orig) in restore_orig(recs, &site, &data) {
+    for (name, off, orig) in restore_list(recs, &site, &data) {
         write_at(exe, off, &orig).map_err(|e| format!("write failed: {}", e))?;
         println!("[+] {} restored", name);
     }
@@ -243,9 +263,30 @@ pub fn unpatch(exe: &Path, opts: &Opts) -> Result<(), String> {
     println!("[ok] restored");
 
     if !opts.no_launch {
-        discord::launch(exe);
-        println!("[ok] discord restarted");
+        launch_once(exe);
+        println!("[ok] discord started");
         show_widget("Amecord unpatched");
+    }
+    Ok(())
+}
+
+// ---- dev panel pref (kept for reference) -------------------------------
+// flipping libdiscord.developer_options alone did not reveal the panel on
+// this build; the real gate is the is_developer check patched in `patch`.
+
+const DEV_KEY: &str = "libdiscord.developer_options";
+
+pub fn dev(arg: Option<&str>) -> Result<(), String> {
+    let cur = crate::prefs::get(DEV_KEY).unwrap_or_else(|| "(unset)".into());
+    match arg {
+        None => println!("{} = {}", DEV_KEY, cur),
+        Some(v) if v != "on" && v != "off" => return Err("usage: amecord dev [on|off]".into()),
+        Some(v) => {
+            crate::prefs::set(DEV_KEY, if v == "on" { "true" } else { "false" })
+                .map_err(|e| format!("prefs: {}", e))?;
+            println!("[+] {} = {}", DEV_KEY, v);
+            println!("[i] discord を再起動すると反映されます");
+        }
     }
     Ok(())
 }

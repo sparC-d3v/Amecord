@@ -4,6 +4,15 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+/// true when some Discord.exe is running (by process list)
+pub fn running() -> bool {
+    Command::new("tasklist")
+        .args(["/FI", "IMAGENAME eq Discord.exe", "/FO", "CSV", "/NH"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).contains("Discord.exe"))
+        .unwrap_or(false)
+}
+
 /// true when the exe itself can't be opened for writing (i.e. discord is
 /// running *from this file*)
 pub fn locked(exe: &Path) -> bool {
