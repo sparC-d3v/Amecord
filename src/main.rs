@@ -21,7 +21,8 @@ fn main() {
     let mut pending: Option<String> = None;
     while let Some(a) = pending.take().or_else(|| it.next().cloned()) {
         match a.as_str() {
-            "status" | "patch" | "unpatch" | "widget" | "dev" | "premium" | "start" => cmd = a.clone(),
+            "status" | "patch" | "unpatch" | "widget" | "dev" | "premium" | "start"
+            | "prefs-restore" => cmd = a.clone(),
             "on" | "off" if cmd == "dev" || cmd == "premium" => arg_val = Some(a.clone()),
             "--no-kill" => opts.no_kill = true,
             "--no-launch" => opts.no_launch = true,
@@ -35,6 +36,7 @@ fn main() {
                         || matches!(
                             next.as_str(),
                             "status" | "patch" | "unpatch" | "widget" | "dev" | "premium" | "start"
+                                | "prefs-restore"
                         )
                     {
                         pending = Some(next.clone());
@@ -47,7 +49,7 @@ fn main() {
             "--exe" => exe = it.next().map(PathBuf::from),
             _ => {
                 eprintln!("unknown arg: {}", a);
-                eprintln!("usage: amecord [status|patch|unpatch|premium|dev|start|widget] [--exe <path>] [--no-kill] [--no-launch] [--msg <text>]");
+                eprintln!("usage: amecord [status|patch|unpatch|premium|dev|start|widget|prefs-restore] [--exe <path>] [--no-kill] [--no-launch] [--msg <text>]");
                 std::process::exit(2);
             }
         }
@@ -67,9 +69,10 @@ fn main() {
                 widget::show(&msg)
             }
         }
-        "dev" => actions::dev(arg_val.as_deref()),
+        "dev" => actions::dev(&exe, &opts, arg_val.as_deref()),
         "premium" => actions::premium(&exe, &opts, arg_val.as_deref()),
         "start" => actions::start(&exe),
+        "prefs-restore" => actions::prefs_restore(&exe, &opts),
         _ => unreachable!(),
     };
     if let Err(e) = r {

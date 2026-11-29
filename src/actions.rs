@@ -8,7 +8,7 @@ use crate::discord;
 use crate::sidecar::{self, Rec, SIDECAR};
 use std::fs;
 use std::io::{Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub struct Opts {
     pub no_kill: bool,   // don't close discord even if it locks the exe
@@ -41,6 +41,10 @@ fn show_banner(msg: &str) {
             .arg(msg)
             .spawn()
     });
+}
+
+fn data_dir(exe: &Path) -> PathBuf {
+    exe.parent().unwrap().to_path_buf()
 }
 
 /// discord は多重起動できないので、既に動いてたら起動しない
@@ -173,14 +177,7 @@ pub fn patch(exe: &Path, opts: &Opts) -> Result<(), String> {
         }
     }
 
-    if recs.is_empty() {
-        println!("already patched");
-        if !opts.no_launch {
-            launch_once(exe);
-        }
-        return Ok(());
-    }
-
+    let byte_changes = !recs.is_empty();
     for r in &recs {
         write_at(exe, r.off, &r.new).map_err(|e| format!("write failed: {}", e))?;
         println!(
@@ -195,8 +192,29 @@ pub fn patch(exe: &Path, opts: &Opts) -> Result<(), String> {
     if dev_skipped > 0 {
         println!("[!] dev-unlock: {} site(s) had unexpected bytes, skipped", dev_skipped);
     }
-    sidecar::write(exe, &recs).map_err(|e| format!("sidecar: {}", e))?;
-    println!("[ok] patched");
+    if byte_changes {
+        sidecar::write(exe, &recs).map_err(|e| format!("sidecar: {}", e))?;
+    }
+
+    if byte_changes {
+        println!("[ok] patched");
+    } else {
+        println!("[ok] already patched (prefs refreshed)");
+    }
+
+    // prefs: amecord applies these too, idempotent. only when this looks like
+    // a real install dir (has device_prefs.json)
+    let dir = data_dir(exe);
+    if crate::prefs::prefs_file(&dir).exists() {
+        match crate::prefs::set(&dir, DEV_KEY, "true") {
+            Ok(()) => println!("[+] {} = true", DEV_KEY),
+            Err(e) => println!("[!] prefs: {}", e),
+        }
+        match crate::prefs::set(&dir, PREMIUM_KEY, "\"tier_2\"") {
+            Ok(()) => println!("[+] {} = tier_2", PREMIUM_KEY),
+            Err(e) => println!("[!] prefs: {}", e),
+        }
+    }
 
     if !opts.no_launch {
         launch_once(exe);
@@ -255,24 +273,34 @@ pub fn unpatch(exe: &Path, opts: &Opts) -> Result<(), String> {
         .dev_sites
         .iter()
         .all(|(_f, off)| dev_state(&data, *off) != St::Patched);
-    if gate_vanilla && dev_vanilla {
-        println!("already vanilla");
+    if !gate_vanilla || !dev_vanilla {
+        if cs == St::Unknown || as_ == St::Unknown {
+            return Err(format!("unexpected bytes: check={:?} allowed={:?}", cs, as_));
+        }
+        let recs = sidecar::read(exe);
+        for (name, off, orig) in restore_list(recs, &site, &data) {
+            write_at(exe, off, &orig).map_err(|e| format!("write failed: {}", e))?;
+            println!("[+] {} restored", name);
+        }
         let _ = fs::remove_file(sidecar::sidecar_path(exe));
         let _ = fs::remove_file(sidecar::legacy_path(exe));
-        return Ok(());
-    }
-    if cs == St::Unknown || as_ == St::Unknown {
-        return Err(format!("unexpected bytes: check={:?} allowed={:?}", cs, as_));
+    } else {
+        println!("exe already vanilla");
     }
 
-    let recs = sidecar::read(exe);
-    for (name, off, orig) in restore_list(recs, &site, &data) {
-        write_at(exe, off, &orig).map_err(|e| format!("write failed: {}", e))?;
-        println!("[+] {} restored", name);
+    // prefs: remove everything amecord applied
+    let dir = data_dir(exe);
+    if crate::prefs::prefs_file(&dir).exists() {
+        match crate::prefs::remove(&dir, PREMIUM_KEY) {
+            Ok(()) => println!("[+] {} removed", PREMIUM_KEY),
+            Err(e) => println!("[!] prefs: {}", e),
+        }
+        match crate::prefs::remove(&dir, DEV_KEY) {
+            Ok(()) => println!("[+] {} removed", DEV_KEY),
+            Err(e) => println!("[!] prefs: {}", e),
+        }
     }
-    let _ = fs::remove_file(sidecar::sidecar_path(exe));
-    let _ = fs::remove_file(sidecar::legacy_path(exe));
-    println!("[ok] restored");
+    println!("[ok] amecord fully removed");
 
     if !opts.no_launch {
         launch_once(exe);
@@ -288,16 +316,21 @@ pub fn unpatch(exe: &Path, opts: &Opts) -> Result<(), String> {
 
 const DEV_KEY: &str = "libdiscord.developer_options";
 
-pub fn dev(arg: Option<&str>) -> Result<(), String> {
-    let cur = crate::prefs::get(DEV_KEY).unwrap_or_else(|| "(unset)".into());
+pub fn dev(exe: &Path, opts: &Opts, arg: Option<&str>) -> Result<(), String> {
+    let dir = data_dir(exe);
+    let cur = crate::prefs::get(&dir, DEV_KEY).unwrap_or_else(|| "(unset)".into());
     match arg {
         None => println!("{} = {}", DEV_KEY, cur),
         Some(v) if v != "on" && v != "off" => return Err("usage: amecord dev [on|off]".into()),
         Some(v) => {
-            crate::prefs::set(DEV_KEY, if v == "on" { "true" } else { "false" })
+            ensure_writable(exe, opts)?;
+            crate::prefs::set(&dir, DEV_KEY, if v == "on" { "true" } else { "false" })
                 .map_err(|e| format!("prefs: {}", e))?;
             println!("[+] {} = {}", DEV_KEY, v);
-            println!("[i] discord を再起動すると反映されます");
+            if !opts.no_launch {
+                launch_once(exe);
+                println!("[ok] discord started");
+            }
         }
     }
     Ok(())
@@ -313,7 +346,8 @@ pub fn dev(arg: Option<&str>) -> Result<(), String> {
 const PREMIUM_KEY: &str = "libdiscord.premium_type_override";
 
 pub fn premium(exe: &Path, opts: &Opts, arg: Option<&str>) -> Result<(), String> {
-    let cur = crate::prefs::get(PREMIUM_KEY).unwrap_or_else(|| "(unset)".into());
+    let dir = data_dir(exe);
+    let cur = crate::prefs::get(&dir, PREMIUM_KEY).unwrap_or_else(|| "(unset)".into());
     match arg {
         None => {
             println!("{} = {}", PREMIUM_KEY, cur);
@@ -328,10 +362,10 @@ pub fn premium(exe: &Path, opts: &Opts, arg: Option<&str>) -> Result<(), String>
 
     ensure_writable(exe, opts)?;
     if want {
-        crate::prefs::set(PREMIUM_KEY, "\"tier_2\"").map_err(|e| format!("prefs: {}", e))?;
+        crate::prefs::set(&dir, PREMIUM_KEY, "\"tier_2\"").map_err(|e| format!("prefs: {}", e))?;
         println!("[+] {} = tier_2 (Nitro Standard, local)", PREMIUM_KEY);
     } else {
-        crate::prefs::remove(PREMIUM_KEY).map_err(|e| format!("prefs: {}", e))?;
+        crate::prefs::remove(&dir, PREMIUM_KEY).map_err(|e| format!("prefs: {}", e))?;
         println!("[+] {} removed", PREMIUM_KEY);
     }
 
@@ -347,7 +381,7 @@ pub fn premium(exe: &Path, opts: &Opts, arg: Option<&str>) -> Result<(), String>
     Ok(())
 }
 
-/// just start discord with the loaded banner
+/// start discord with the loaded banner
 pub fn start(exe: &Path) -> Result<(), String> {
     if discord::running() {
         println!("discord is already running");
@@ -356,5 +390,23 @@ pub fn start(exe: &Path) -> Result<(), String> {
     discord::launch(exe);
     println!("[ok] discord started");
     show_banner("Amecord Loaded ^^");
+    Ok(())
+}
+
+/// put the recovered device_prefs.json back (discord must be closed)
+pub fn prefs_restore(exe: &Path, opts: &Opts) -> Result<(), String> {
+    ensure_writable(exe, opts)?;
+    let dir = data_dir(exe);
+    let recovered = dir.join("device_prefs.json.recovered");
+    if !recovered.exists() {
+        return Err(format!("{} not found", recovered.display()));
+    }
+    fs::copy(&recovered, crate::prefs::prefs_file(&dir)).map_err(|e| format!("copy: {}", e))?;
+    println!("[ok] device_prefs.json restored from .recovered");
+    if !opts.no_launch {
+        launch_once(exe);
+        println!("[ok] discord started");
+        show_banner("Amecord Loaded ^^");
+    }
     Ok(())
 }
