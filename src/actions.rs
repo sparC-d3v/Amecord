@@ -31,6 +31,55 @@ fn show_widget(msg: &str) {
     }
 }
 
+// ---- dev panel unlocker -----------------------------------------------
+// the developer settings panel (experiments, build overrides, premium type
+// override, ...) reads the bool pref libdiscord.developer_options. this just
+// flips that pref and restarts discord - no binary patch involved.
+
+const DEV_KEY: &str = "libdiscord.developer_options";
+
+pub fn dev(exe: &Path, opts: &Opts, arg: Option<&str>) -> Result<(), String> {
+    let cur = crate::prefs::get(DEV_KEY).unwrap_or_else(|| "(unset)".into());
+    match arg {
+        None => {
+            println!("{} = {}", DEV_KEY, cur);
+            return Ok(());
+        }
+        Some(v) if v != "on" && v != "off" => {
+            return Err("usage: amecord dev [on|off]".into());
+        }
+        _ => {}
+    }
+    let want = arg == Some("on");
+
+    let was_locked = discord::locked(exe);
+    if was_locked {
+        if opts.no_kill {
+            return Err("target exe is locked (Discord running from it, --no-kill set)".into());
+        }
+        println!("closing Discord ...");
+        discord::kill();
+        if !discord::wait_unlock(exe, 15) {
+            return Err("Discord.exe still locks the file".into());
+        }
+    }
+
+    crate::prefs::set(DEV_KEY, if want { "true" } else { "false" })
+        .map_err(|e| format!("prefs: {}", e))?;
+    println!("[+] {} = {}", DEV_KEY, want);
+
+    if !opts.no_launch {
+        discord::launch(exe);
+        println!("[ok] discord restarted");
+        show_widget(if want {
+            "dev options ON - check settings"
+        } else {
+            "dev options OFF"
+        });
+    }
+    Ok(())
+}
+
 pub fn status(exe: &Path) -> Result<(), String> {
     let data = fs::read(exe).map_err(|e| format!("cannot read {}: {}", exe.display(), e))?;
     println!("exe   : {}", exe.display());

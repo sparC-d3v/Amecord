@@ -24,7 +24,6 @@ pub const WM_DESTROY: UINT = 2;
 pub const WM_PAINT: UINT = 0x0F;
 pub const WM_ERASEBKGND: UINT = 0x14;
 pub const WM_KEYDOWN: UINT = 0x100;
-pub const WM_ACTIVATE: UINT = 0x6;
 pub const WM_TIMER: UINT = 0x113;
 pub const WM_MOUSEMOVE: UINT = 0x200;
 pub const WM_LBUTTONDOWN: UINT = 0x201;
@@ -125,8 +124,6 @@ extern "system" {
     pub fn ShowWindow(hwnd: HWND, cmd: c_int) -> BOOL;
     pub fn UpdateWindow(hwnd: HWND) -> BOOL;
     pub fn DestroyWindow(hwnd: HWND) -> BOOL;
-    pub fn SetFocus(hwnd: HWND) -> HWND;
-    pub fn SetForegroundWindow(hwnd: HWND) -> BOOL;
     pub fn BeginPaint(hwnd: HWND, ps: *mut PAINTSTRUCT) -> HDC;
     pub fn EndPaint(hwnd: HWND, ps: *const PAINTSTRUCT) -> BOOL;
     pub fn FillRect(hdc: HDC, rc: *const RECT, brush: HBRUSH) -> c_int;
