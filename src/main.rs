@@ -1,4 +1,5 @@
 mod actions;
+mod cfg;
 mod detect;
 mod discord;
 mod font;
@@ -26,12 +27,13 @@ fn main() {
     while let Some(a) = pending.take().or_else(|| it.next().cloned()) {
         match a.as_str() {
             "status" | "patch" | "unpatch" | "widget" | "dev" | "premium" | "start"
-            | "prefs-restore" | "font" | "log" | "watch" | "panel" => cmd = a.clone(),
-            "on" | "off" if cmd == "dev" || cmd == "premium" || cmd == "log" => arg_val = Some(a.clone()),
+            | "prefs-restore" | "font" | "log" | "watch" | "panel" | "gate" | "killswitch"
+            | "messagelogger" => cmd = a.clone(),
+            "on" | "off" if matches!(cmd.as_str(), "dev" | "premium" | "log" | "gate" | "killswitch" | "messagelogger") => {
+                arg_val = Some(a.clone());
+            }
             "list" | "reset" if cmd == "font" => arg_val = Some(a.clone()),
-            "scan" if cmd == "log" => arg_val = Some(a.clone()),
-            _ if cmd == "font" && (arg_val.is_none() || !a.starts_with("--")) => {
-                // family names contain spaces: join everything non-flag
+            _ if (cmd == "font") && (arg_val.is_none() || !a.starts_with("--")) => {
                 let part = arg_val.take().unwrap_or_default();
                 arg_val = Some(if part.is_empty() { a.clone() } else { format!("{} {}", part, a) });
             }
@@ -40,8 +42,6 @@ fn main() {
             "--banner" => banner = true,
             "--in-app" => in_app = true,
             "--msg" => {
-                // swallow everything up to the next flag so "Amecord patched ^^"
-                // survives sloppy quoting
                 let mut parts: Vec<String> = Vec::new();
                 while let Some(next) = it.next() {
                     if next.starts_with("--")
@@ -61,7 +61,7 @@ fn main() {
             "--exe" => exe = it.next().map(PathBuf::from),
             _ => {
                 eprintln!("unknown arg: {}", a);
-                eprintln!("usage: amecord [status|patch|unpatch|premium|dev|font|start|panel|log|watch|widget|prefs-restore]");
+                eprintln!("usage: amecord [status|patch|unpatch|gate|dev|killswitch|premium|messagelogger|font|start|panel|log|widget] [on|off|<family>]");
                 std::process::exit(2);
             }
         }
@@ -74,6 +74,14 @@ fn main() {
         "status" => actions::status(&exe),
         "patch" => actions::patch(&exe, &opts),
         "unpatch" => actions::unpatch(&exe, &opts),
+        "gate" | "dev" | "killswitch" | "premium" | "messagelogger" => {
+            if arg_val.is_none() {
+                println!("usage: amecord {} on|off", cmd);
+                Ok(())
+            } else {
+                actions::toggle(&exe, &opts, cmd.as_str(), arg_val.as_deref() == Some("on"))
+            }
+        }
         "widget" => {
             if in_app {
                 widget::banner_in_discord(&msg, 30_000)
@@ -83,11 +91,9 @@ fn main() {
                 widget::show(&msg)
             }
         }
-        "dev" => actions::dev(&exe, &opts, arg_val.as_deref()),
-        "premium" => actions::premium(&exe, &opts, arg_val.as_deref()),
+        "font" => actions::font_cmd(&exe, &opts, arg_val.as_deref()),
         "start" => actions::start(&exe),
         "prefs-restore" => actions::prefs_restore(&exe, &opts),
-        "font" => actions::font_cmd(&exe, &opts, arg_val.as_deref()),
         "panel" => widget::log_panel(),
         "log" => match arg_val.as_deref() {
             Some("scan") => logger::scan_summary(&exe),

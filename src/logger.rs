@@ -321,6 +321,19 @@ pub fn pid_file() -> PathBuf {
     PathBuf::from(dir).join(r"DiscordPhoenix\amelog.pid")
 }
 
+pub fn running() -> bool {
+    if let Ok(txt) = fs::read_to_string(pid_file()) {
+        if let Ok(pid) = txt.trim().parse::<u32>() {
+            return std::process::Command::new("tasklist")
+                .args(["/FI", &format!("PID eq {}", pid), "/FO", "CSV", "/NH"])
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).contains("amecord"))
+                .unwrap_or(false);
+        }
+    }
+    false
+}
+
 pub struct LogEvent {
     pub kind: String,
     pub author: String,
