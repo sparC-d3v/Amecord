@@ -6,6 +6,7 @@ use crate::detect::{
 };
 use crate::discord;
 use crate::sidecar::{self, Rec, SIDECAR};
+use crate::logger;
 use std::fs;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -81,6 +82,14 @@ fn dev_state(data: &[u8], off: usize) -> St {
     }
 }
 
+fn kill_state(data: &[u8], off: usize) -> St {
+    match data[off] {
+        0x74 => St::Original, // je rel8
+        0xEB => St::Patched,  // jmp rel8
+        _ => St::Unknown,
+    }
+}
+
 pub fn status(exe: &Path) -> Result<(), String> {
     let data = fs::read(exe).map_err(|e| format!("cannot read {}: {}", exe.display(), e))?;
     println!("exe   : {}", exe.display());
@@ -106,6 +115,14 @@ pub fn status(exe: &Path) -> Result<(), String> {
                 .collect();
             println!("dev   : {} is_developer check(s) {}", site.dev_sites.len(), states.join(", "));
         }
+    }
+    match (&site.kill_fn, site.kill_site_off) {
+        (Some(f), Some(off)) => println!(
+            "kill  : build expiry router @ rva 0x{:X} [{:?}]",
+            f.0,
+            kill_state(&data, off)
+        ),
+        _ => println!("kill  : not found in this build"),
     }
     let font_renamed = crate::font::count_embed_renamed(&data);
     if font_renamed > 0 {
@@ -185,6 +202,24 @@ pub fn patch(exe: &Path, opts: &Opts) -> Result<(), String> {
         }
     }
 
+    // killswitch: flip the build-expiry je so the expired build can never
+    // route to the gate screen
+    if let (Some(f), Some(off)) = (&site.kill_fn, site.kill_site_off) {
+        match kill_state(&data, off) {
+            St::Original => {
+                recs.push(Rec {
+                    name: "killswitch".into(),
+                    off,
+                    rva: f.0,
+                    orig: vec![0x74],
+                    new: vec![0xEB],
+                });
+            }
+            St::Patched => {}
+            St::Unknown => println!("[!] killswitch: unexpected byte, skipped"),
+        }
+    }
+
     let byte_changes = !recs.is_empty();
     for r in &recs {
         write_at(exe, r.off, &r.new).map_err(|e| format!("write failed: {}", e))?;
@@ -229,6 +264,8 @@ pub fn patch(exe: &Path, opts: &Opts) -> Result<(), String> {
         println!("[ok] discord started");
         show_banner("Amecord Loaded ^^");
         show_widget("Amecord patched ^^");
+        // messagelogger is part of the amecord patch
+        let _ = logger::spawn_watcher(exe);
     }
     Ok(())
 }
@@ -272,46 +309,60 @@ fn restore_list(recs: Option<Vec<Rec>>, site: &Site, data: &[u8]) -> Vec<(String
 pub fn unpatch(exe: &Path, opts: &Opts) -> Result<(), String> {
     ensure_writable(exe, opts)?;
 
-    let data = fs::read(exe).map_err(|e| format!("cannot read: {}", e))?;
+    let mut data = fs::read(exe).map_err(|e| format!("cannot read: {}", e))?;
     let site = locate(&data)?;
     let (cs, as_) = state_of(&data, &site);
 
-    // font: if the embedded family was renamed, restore it
-    let mut data = data;
-    let font_sites = crate::font::count_embed_renamed(&data);
-    let font_vanilla = font_sites == 0;
-
+    let font_vanilla = crate::font::count_embed_renamed(&data) == 0;
     let gate_vanilla = cs == St::Original && as_ == St::Original;
     let dev_vanilla = site
         .dev_sites
         .iter()
         .all(|(_f, off)| dev_state(&data, *off) != St::Patched);
-    if !gate_vanilla || !dev_vanilla || !font_vanilla {
-        if cs == St::Unknown || as_ == St::Unknown {
-            return Err(format!("unexpected bytes: check={:?} allowed={:?}", cs, as_));
-        }
-        if !font_vanilla {
-            let n = crate::font::restore_embedded(&mut data);
-            println!("[+] embedded font names restored ({} sites)", n);
-        }
-        let recs = sidecar::read(exe);
-        for (name, off, orig) in restore_list(recs, &site, &data) {
-            write_at(exe, off, &orig).map_err(|e| format!("write failed: {}", e))?;
-            println!("[+] {} restored", name);
-        }
-        if !font_vanilla {
-            write_bytes(exe, &data)?;
-            if let Some(p) = crate::font::registered_font_path() {
-                crate::font::unregister_font(Some(&p));
-                let _ = fs::remove_file(&p);
-                println!("[+] user font unregistered");
-            }
-        }
+    let kill_vanilla = site
+        .kill_site_off
+        .map(|off| kill_state(&data, off) != St::Patched)
+        .unwrap_or(true);
+
+    if gate_vanilla && dev_vanilla && font_vanilla && kill_vanilla {
+        println!("exe already vanilla");
         let _ = fs::remove_file(sidecar::sidecar_path(exe));
         let _ = fs::remove_file(sidecar::legacy_path(exe));
-    } else {
-        println!("exe already vanilla");
+        return Ok(());
     }
+    if cs == St::Unknown || as_ == St::Unknown {
+        return Err(format!("unexpected bytes: check={:?} allowed={:?}", cs, as_));
+    }
+
+    // every restore goes into the in-memory buffer first, then ONE write
+    if !font_vanilla {
+        let n = crate::font::restore_embedded(&mut data);
+        println!("[+] embedded font names restored ({} sites)", n);
+    }
+    if !gate_vanilla {
+        let recs = sidecar::read(exe);
+        for (name, off, orig) in restore_list(recs, &site, &data) {
+            data[off..off + orig.len()].copy_from_slice(&orig);
+            println!("[+] {} restored", name);
+        }
+    }
+    if let Some(off) = site.kill_site_off {
+        if data[off] == 0xEB {
+            data[off] = 0x74;
+            println!("[+] killswitch restored");
+        }
+    }
+    write_bytes(exe, &data)?;
+
+    if !font_vanilla {
+        if let Some(p) = crate::font::registered_font_path() {
+            crate::font::unregister_font(Some(&p));
+            let _ = fs::remove_file(&p);
+            println!("[+] user font unregistered");
+        }
+    }
+    let _ = fs::remove_file(sidecar::sidecar_path(exe));
+    let _ = fs::remove_file(sidecar::legacy_path(exe));
 
     // prefs: remove everything amecord applied
     let dir = data_dir(exe);

@@ -47,6 +47,9 @@ pub struct Site {
     pub allowed_off: usize,
     /// every is_developer-shaped check: (fn rva range, file offset of the jne)
     pub dev_sites: Vec<((u32, u32), usize)>,
+    /// build-expiry killswitch: (fn rva range, file offset of the je byte)
+    pub kill_fn: Option<(u32, u32)>,
+    pub kill_site_off: Option<usize>,
 }
 
 #[derive(PartialEq, Debug, Clone, Copy)]
@@ -250,6 +253,60 @@ pub fn locate(data: &[u8]) -> Result<Site, String> {
         }
     }
 
+    // build-expiry killswitch: the router function that publishes the
+    // desktop_access_gate_blocked route. it compares the build-expiry state
+    // (cmp ebp,2 / je) and we flip that je into an unconditional jmp so the
+    // expiry can never route to the gate screen.
+    let mut kill_fn = None;
+    let mut kill_site_off = None;
+    {
+        let gate_str = b"desktop_access_gate_blocked";
+        let Some(goff) = find_from(data, gate_str, 0) else {
+            return Err("gate route string missing".into());
+        };
+        let Some(grva) = pe.off_to_rva(goff) else {
+            return Err("gate route string not in a section".into());
+        };
+        // find the lea referencing it in .text
+        'ks: for s in &pe.sections {
+            if !Pe::is_exec(s) {
+                continue;
+            }
+            let (rsize, praw) = (s.rsize as usize, s.praw as usize);
+            if rsize < 4 {
+                continue;
+            }
+            for i in 0..rsize - 4 {
+                let disp = i32::from_le_bytes(data[praw + i..praw + i + 4].try_into().unwrap());
+                let next_rva = s.va as i64 + i as i64 + 4;
+                if next_rva + disp as i64 != grva as i64 {
+                    continue;
+                }
+                // must be a lea reg,[rip+disp] (48 8D /r)
+                if praw + i < 3 || data[praw + i - 3] != 0x48 || data[praw + i - 2] != 0x8D {
+                    continue;
+                }
+                if let Some(fb) = func_bounds(&funcs, s.va + i as u32) {
+                    // search the function for cmp ebp,2 / je rel8 — the je byte
+                    // is either 0x74 (original) or 0xEB (our patch)
+                    let fstart = pe.rva_to_off(fb.0).unwrap();
+                    let fend = pe.rva_to_off(fb.1).unwrap_or(fstart + 0x400);
+                    for o in fstart..fend.saturating_sub(4) {
+                        if data[o] == 0x83
+                            && data[o + 1] == 0xFD
+                            && data[o + 2] == 0x02
+                            && (data[o + 3] == 0x74 || data[o + 3] == 0xEB)
+                        {
+                            kill_fn = Some(fb);
+                            kill_site_off = Some(o + 3);
+                            break 'ks;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     Ok(Site {
         rule0_off: rule0,
         check_fn,
@@ -257,6 +314,8 @@ pub fn locate(data: &[u8]) -> Result<Site, String> {
         check_off: pe.rva_to_off(check_fn.0).unwrap(),
         allowed_off: pe.rva_to_off(allowed_fn.0).unwrap(),
         dev_sites,
+        kill_fn,
+        kill_site_off,
     })
 }
 
