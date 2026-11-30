@@ -90,6 +90,24 @@ fn kill_state(data: &[u8], off: usize) -> St {
     }
 }
 
+// the build-expiry status fn returns {valid=0, warn=2, expired=1/3}; our patch
+// makes it always return valid. original first bytes are a stable opcode prefix.
+const EXPIRY_ORIG: [u8; 9] = [0x0F, 0xB6, 0x42, 0x11, 0x48, 0x83, 0xF8, 0x03, 0x77];
+const EXPIRY_PATCHED: [u8; 9] = [
+    0xC7, 0x01, 0x00, 0x00, 0x00, 0x00, // mov dword ptr [rcx], 0
+    0x48, 0x89, 0xC8,                    // mov rax, rcx
+];
+
+fn expiry_state(data: &[u8], off: usize) -> St {
+    if data[off..off + 9] == EXPIRY_ORIG {
+        St::Original
+    } else if data[off..off + 9] == EXPIRY_PATCHED {
+        St::Patched
+    } else {
+        St::Unknown
+    }
+}
+
 pub fn status(exe: &Path) -> Result<(), String> {
     let data = fs::read(exe).map_err(|e| format!("cannot read {}: {}", exe.display(), e))?;
     println!("exe   : {}", exe.display());
@@ -122,7 +140,15 @@ pub fn status(exe: &Path) -> Result<(), String> {
             f.0,
             kill_state(&data, off)
         ),
-        _ => println!("kill  : not found in this build"),
+        _ => println!("kill  : router not found in this build"),
+    }
+    match (&site.expiry_fn, site.expiry_site_off) {
+        (Some(f), Some(off)) => println!(
+            "expir : status fn @ rva 0x{:X} [{:?}]",
+            f.0,
+            expiry_state(&data, off)
+        ),
+        _ => println!("expir : not found in this build"),
     }
     let font_renamed = crate::font::count_embed_renamed(&data);
     if font_renamed > 0 {
@@ -239,6 +265,18 @@ pub fn patch(exe: &Path, opts: &Opts) -> Result<(), String> {
         sidecar::write(exe, &recs).map_err(|e| format!("sidecar: {}", e))?;
     }
 
+    // build-expiry functional disable: the status fn always returns valid
+    if let (Some(f), Some(off)) = (&site.expiry_fn, site.expiry_site_off) {
+        match expiry_state(&data, off) {
+            St::Original => {
+                write_at(exe, off, &EXPIRY_PATCHED).map_err(|e| format!("write failed: {}", e))?;
+                println!("[+] build-expiry disabled ({} bytes @ rva 0x{:X})", EXPIRY_PATCHED.len(), f.0);
+            }
+            St::Patched => {}
+            St::Unknown => println!("[!] build-expiry: unexpected bytes, skipped"),
+        }
+    }
+
     if byte_changes {
         println!("[ok] patched");
     } else {
@@ -323,8 +361,12 @@ pub fn unpatch(exe: &Path, opts: &Opts) -> Result<(), String> {
         .kill_site_off
         .map(|off| kill_state(&data, off) != St::Patched)
         .unwrap_or(true);
+    let expiry_vanilla = site
+        .expiry_site_off
+        .map(|off| expiry_state(&data, off) != St::Patched)
+        .unwrap_or(true);
 
-    if gate_vanilla && dev_vanilla && font_vanilla && kill_vanilla {
+    if gate_vanilla && dev_vanilla && font_vanilla && kill_vanilla && expiry_vanilla {
         println!("exe already vanilla");
         let _ = fs::remove_file(sidecar::sidecar_path(exe));
         let _ = fs::remove_file(sidecar::legacy_path(exe));
@@ -350,6 +392,12 @@ pub fn unpatch(exe: &Path, opts: &Opts) -> Result<(), String> {
         if data[off] == 0xEB {
             data[off] = 0x74;
             println!("[+] killswitch restored");
+        }
+    }
+    if let Some(off) = site.expiry_site_off {
+        if expiry_state(&data, off) == St::Patched {
+            data[off..off + 9].copy_from_slice(&EXPIRY_ORIG);
+            println!("[+] build-expiry restored");
         }
     }
     write_bytes(exe, &data)?;

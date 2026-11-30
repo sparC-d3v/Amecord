@@ -50,6 +50,9 @@ pub struct Site {
     /// build-expiry killswitch: (fn rva range, file offset of the je byte)
     pub kill_fn: Option<(u32, u32)>,
     pub kill_site_off: Option<usize>,
+    /// build-expiry status fn (always-valid patch): fn rva + file offset
+    pub expiry_fn: Option<(u32, u32)>,
+    pub expiry_site_off: Option<usize>,
 }
 
 #[derive(PartialEq, Debug, Clone, Copy)]
@@ -307,6 +310,45 @@ pub fn locate(data: &[u8]) -> Result<Site, String> {
         }
     }
 
+    // build-expiry status fn: movzx eax,[rdx+0x11]; cmp rax,3; ja rel8 —
+    // computes {valid, warn(days), expired} from the build time. patching the
+    // entry to "return status 0 (valid)" disables expiry functionally. the
+    // scan must recognize both the original and our patched entry.
+    let mut expiry_fn = None;
+    let mut expiry_site_off = None;
+    {
+        let sig_orig: [u8; 9] = [0x0F, 0xB6, 0x42, 0x11, 0x48, 0x83, 0xF8, 0x03, 0x77];
+        let sig_patched: [u8; 9] = [
+            0xC7, 0x01, 0x00, 0x00, 0x00, 0x00, 0x48, 0x89, 0xC8,
+        ];
+        let seven_d = 604_800_000u32.to_le_bytes();
+        'exp: for s in &pe.sections {
+            if !Pe::is_exec(s) {
+                continue;
+            }
+            let (rsize, praw) = (s.rsize as usize, s.praw as usize);
+            if rsize < 0x200 {
+                continue;
+            }
+            let mut i = 0usize;
+            while i + 0x180 <= rsize {
+                let is_orig = data[praw + i..praw + i + 9] == sig_orig;
+                let is_patched = data[praw + i..praw + i + 9] == sig_patched;
+                if is_orig || is_patched {
+                    // confirm the 7-days-in-ms constant lives in this function
+                    let blob = &data[praw + i..praw + i + 0x160];
+                    if blob.windows(4).any(|w| w == seven_d) {
+                        // leaf fn: often has no pdata entry, so no bounds check
+                        expiry_fn = Some((s.va + i as u32, s.va + i as u32 + 0x100));
+                        expiry_site_off = Some(praw + i);
+                        break 'exp;
+                    }
+                }
+                i += 1;
+            }
+        }
+    }
+
     Ok(Site {
         rule0_off: rule0,
         check_fn,
@@ -316,6 +358,8 @@ pub fn locate(data: &[u8]) -> Result<Site, String> {
         dev_sites,
         kill_fn,
         kill_site_off,
+        expiry_fn,
+        expiry_site_off,
     })
 }
 
