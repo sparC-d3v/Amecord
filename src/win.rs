@@ -41,6 +41,8 @@ pub const SW_SHOWNORMAL: c_int = 1;
 pub const TRANSPARENT: c_int = 1;
 pub const DT_SINGLELINE: UINT = 0x20;
 pub const DT_VCENTER: UINT = 0x4;
+pub const DT_CALCRECT: UINT = 0x400;
+pub const DT_WORDBREAK: UINT = 0x10;
 
 pub const SPI_GETWORKAREA: UINT = 0x0048;
 pub const IDC_ARROW: u16 = 32512;
@@ -167,6 +169,7 @@ extern "system" {
     pub fn SetParent(child: HWND, parent: HWND) -> HWND;
     pub fn SetWindowPos(hwnd: HWND, after: HWND, x: c_int, y: c_int, w: c_int, h: c_int, flags: UINT) -> BOOL;
     pub fn SetWindowRgn(hwnd: HWND, rgn: isize, redraw: BOOL) -> BOOL;
+    pub fn SetFocus(hwnd: HWND) -> HWND;
     pub fn SendMessageTimeoutW(
         hwnd: HWND, msg: UINT, w: usize, l: isize, flags: UINT, timeout: UINT, result: *mut usize,
     ) -> usize;

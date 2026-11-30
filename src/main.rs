@@ -26,7 +26,7 @@ fn main() {
     while let Some(a) = pending.take().or_else(|| it.next().cloned()) {
         match a.as_str() {
             "status" | "patch" | "unpatch" | "widget" | "dev" | "premium" | "start"
-            | "prefs-restore" | "font" | "log" | "watch" => cmd = a.clone(),
+            | "prefs-restore" | "font" | "log" | "watch" | "panel" => cmd = a.clone(),
             "on" | "off" if cmd == "dev" || cmd == "premium" || cmd == "log" => arg_val = Some(a.clone()),
             "list" | "reset" if cmd == "font" => arg_val = Some(a.clone()),
             "scan" if cmd == "log" => arg_val = Some(a.clone()),
@@ -61,7 +61,7 @@ fn main() {
             "--exe" => exe = it.next().map(PathBuf::from),
             _ => {
                 eprintln!("unknown arg: {}", a);
-                eprintln!("usage: amecord [status|patch|unpatch|premium|dev|font|start|log|watch|widget|prefs-restore]");
+                eprintln!("usage: amecord [status|patch|unpatch|premium|dev|font|start|panel|log|watch|widget|prefs-restore]");
                 std::process::exit(2);
             }
         }
@@ -88,6 +88,7 @@ fn main() {
         "start" => actions::start(&exe),
         "prefs-restore" => actions::prefs_restore(&exe, &opts),
         "font" => actions::font_cmd(&exe, &opts, arg_val.as_deref()),
+        "panel" => widget::log_panel(),
         "log" => match arg_val.as_deref() {
             Some("scan") => logger::scan_summary(&exe),
             Some("on") => logger::spawn_watcher(&exe),

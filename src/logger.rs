@@ -41,7 +41,7 @@ pub struct MsgRow {
 
 /// extract a top level string field out of a json object (no serde).
 /// builds a byte buffer so utf-8 content survives.
-fn json_str_field(obj: &str, field: &str) -> String {
+pub fn json_str_field(obj: &str, field: &str) -> String {
     json_str_field_bytes(obj.as_bytes(), format!("\"{}\":\"", field).as_bytes())
 }
 
@@ -215,8 +215,7 @@ fn now_unix() -> u64 {
         .unwrap_or(0)
 }
 
-pub fn scan_summary(exe: &Path) -> Result<(), String> {
-    let rows = scan(exe)?;
+pub fn scan_summary(exe: &Path) -> Result<(), String> {    let rows = scan(exe)?;
     println!("cached messages: {}", rows.len());
     let with_content = rows.iter().filter(|r| !r.content.is_empty()).count();
     println!("with content    : {}", with_content);
@@ -269,12 +268,29 @@ pub fn watch(exe: &Path) -> Result<(), String> {
 }
 
 pub fn spawn_watcher(exe: &Path) -> Result<(), String> {
+    let dir = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    let pidfile = PathBuf::from(dir).join(r"DiscordPhoenix\amelog.pid");
+    // don't spawn a second watcher
+    if let Ok(txt) = fs::read_to_string(&pidfile) {
+        if let Ok(pid) = txt.trim().parse::<u32>() {
+            let alive = std::process::Command::new("tasklist")
+                .args(["/FI", &format!("PID eq {}", pid), "/FO", "CSV", "/NH"])
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).contains("amecord"))
+                .unwrap_or(false);
+            if alive {
+                println!("[i] watcher already running (pid {})", pid);
+                return Ok(());
+            }
+        }
+    }
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
-    std::process::Command::new(me)
+    let child = std::process::Command::new(me)
         .arg("watch")
         .spawn()
         .map_err(|e| format!("spawn: {}", e))?;
-    println!("[ok] messagelogger watch started (writes amelog.jsonl)");
+    fs::write(&pidfile, child.id().to_string()).ok();
+    println!("[ok] messagelogger watch started (pid {})", child.id());
     Ok(())
 }
 
@@ -287,7 +303,45 @@ pub fn stop_watcher() -> Result<(), String> {
                 .args(["/F", "/PID", &pid.to_string()])
                 .output();
         }
+        let _ = fs::remove_file(&pidfile);
     }
     println!("[ok] watch stopped (if it was running)");
     Ok(())
+}
+
+/// the log file path
+pub fn log_file() -> PathBuf {
+    let dir = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    PathBuf::from(dir).join(r"DiscordPhoenix\amelog.jsonl")
+}
+
+/// watcher pid file
+pub fn pid_file() -> PathBuf {
+    let dir = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    PathBuf::from(dir).join(r"DiscordPhoenix\amelog.pid")
+}
+
+pub struct LogEvent {
+    pub kind: String,
+    pub author: String,
+    pub content: String,
+    pub id: String,
+}
+
+/// parse amelog.jsonl into events (oldest first)
+pub fn read_events() -> Vec<LogEvent> {
+    let mut out = Vec::new();
+    let Ok(txt) = fs::read_to_string(log_file()) else { return out };
+    for line in txt.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        out.push(LogEvent {
+            kind: json_str_field(line, "type"),
+            author: json_str_field(line, "author"),
+            content: json_str_field(line, "content"),
+            id: json_str_field(line, "id"),
+        });
+    }
+    out
 }

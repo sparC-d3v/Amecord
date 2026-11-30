@@ -25,6 +25,7 @@ const COL_HOVER: u32 = 0x0038_32_2d; // #2d3238
 enum Action {
     OpenSettingsDir,
     OpenThemesDir,
+    OpenLogPanel,
 }
 
 struct Item {
@@ -36,6 +37,7 @@ struct Item {
 enum Mode {
     Flyout,
     Banner,
+    LogPanel,
 }
 
 struct Ui {
@@ -49,6 +51,8 @@ struct Ui {
     font_small: isize,
     font_item: isize,
     tracking: bool,
+    scroll: i32,   // px scrolled up from the bottom (log panel)
+    wheel_acc: i32,
 }
 
 thread_local! {
@@ -63,6 +67,8 @@ thread_local! {
         font_small: 0,
         font_item: 0,
         tracking: false,
+        scroll: 0,
+        wheel_acc: 0,
     });
 }
 
@@ -122,6 +128,12 @@ fn open_dir(dir: &PathBuf) {
     }
 }
 
+fn spawn_panel() {
+    let _ = std::env::current_exe().and_then(|me| {
+        std::process::Command::new(me).arg("panel").spawn()
+    });
+}
+
 fn text(hdc: isize, s: &str, rc: RECT, color: u32, font: isize) {
     unsafe {
         SelectObject(hdc, font);
@@ -154,6 +166,53 @@ unsafe extern "system" fn wndproc(hwnd: isize, msg: u32, w: usize, l: isize) -> 
                     COL_TXT,
                     ui.font_item,
                 );
+                EndPaint(hwnd, &ps);
+                return 0;
+            }
+
+            if ui.mode == Mode::LogPanel {
+                // header
+                text(hdc, "Amecord Log", RECT { left: PAD, top: 8, right: w - 40, bottom: 30 }, COL_TXT, ui.font_title);
+                text(hdc, "×", RECT { left: w - 34, top: 4, right: w - 8, bottom: 30 }, COL_SUB, ui.font_title);
+
+                let sep = CreateSolidBrush(COL_SEP);
+                FillRect(hdc, &RECT { left: 0, top: 34, right: w, bottom: 35 }, sep);
+                DeleteObject(sep as *mut _);
+
+                let events = crate::logger::read_events();
+                let mut y = h + ui.scroll; // start below the bottom edge (scroll moves up)
+                for ev in events.iter().rev() {
+                    let (color, label) = match ev.kind.as_str() {
+                        "deleted" => (0x0042_3f_f2, "deleted"),
+                        "edited" => (0x003d_c0_fa, "edited"),
+                        _ => (COL_SUB, "sent"),
+                    };
+                    let line = if label == "sent" {
+                        format!("{}  {}", ev.author, ev.content)
+                    } else {
+                        format!("[{}] {}  {}", label, ev.author, ev.content)
+                    };
+                    let wtext = wide(&line);
+                    let mut mrc = RECT { left: 10, top: 0, right: w - 20, bottom: 0 };
+                    unsafe {
+                        SelectObject(hdc, ui.font_item);
+                        DrawTextW(hdc, wtext.as_ptr(), -1, &mut mrc, DT_CALCRECT | DT_WORDBREAK);
+                    }
+                    let eh = (mrc.bottom - mrc.top).max(18) + 8;
+                    let top = y - eh;
+                    if top > 35 && y <= h {
+                        let mut drc = RECT { left: 10, top, right: w - 10, bottom: y };
+                        unsafe {
+                            SelectObject(hdc, ui.font_item);
+                            SetTextColor(hdc, color);
+                            DrawTextW(hdc, wtext.as_ptr(), -1, &mut drc, DT_WORDBREAK);
+                        }
+                    }
+                    y -= eh + 4;
+                    if y < 35 {
+                        break;
+                    }
+                }
                 EndPaint(hwnd, &ps);
                 return 0;
             }
@@ -238,6 +297,25 @@ unsafe extern "system" fn wndproc(hwnd: isize, msg: u32, w: usize, l: isize) -> 
                 }
                 return 0;
             }
+            if ui.mode == Mode::LogPanel {
+                let mx = (l & 0xFFFF) as u16 as i32;
+                let my = ((l >> 16) & 0xFFFF) as u16 as i32;
+                let mut rc = RECT::default();
+                unsafe {
+                    GetClientRect(hwnd, &mut rc);
+                }
+                // close X hit zone (mirrors the paint coords)
+                if mx >= rc.right - 34 && mx <= rc.right - 8 && my >= 4 && my <= 30 {
+                    unsafe {
+                        DestroyWindow(hwnd);
+                    }
+                    return 0;
+                }
+                unsafe {
+                    SetFocus(hwnd);
+                }
+                return 0;
+            }
             let mx = (l & 0xFFFF) as u16 as i32;
             let my = ((l >> 16) & 0xFFFF) as u16 as i32;
             if let Some(i) = ui
@@ -248,10 +326,30 @@ unsafe extern "system" fn wndproc(hwnd: isize, msg: u32, w: usize, l: isize) -> 
                 match ui.items[i].action {
                     Action::OpenSettingsDir => open_dir(&data_dir()),
                     Action::OpenThemesDir => open_dir(&themes_dir()),
+                    Action::OpenLogPanel => spawn_panel(),
                 }
                 unsafe {
                     DestroyWindow(hwnd);
                 }
+            }
+            0
+        }),
+        WM_MOUSEWHEEL => UI.with_borrow_mut(|ui| {
+            if ui.mode != Mode::LogPanel {
+                return 0;
+            }
+            let delta = ((w >> 16) as i16) as i32;
+            ui.wheel_acc += delta;
+            while ui.wheel_acc >= 120 {
+                ui.wheel_acc -= 120;
+                ui.scroll += 44;
+            }
+            while ui.wheel_acc <= -120 {
+                ui.wheel_acc += 120;
+                ui.scroll -= 44;
+            }
+            unsafe {
+                UpdateWindow(hwnd);
             }
             0
         }),
@@ -263,12 +361,19 @@ unsafe extern "system" fn wndproc(hwnd: isize, msg: u32, w: usize, l: isize) -> 
             }
             0
         }
-        WM_TIMER => {
+        WM_TIMER => UI.with_borrow_mut(|ui| {
+            if ui.mode == Mode::LogPanel {
+                // refresh view; keep the window alive while discord lives
+                unsafe {
+                    UpdateWindow(hwnd);
+                }
+                return 0;
+            }
             unsafe {
                 DestroyWindow(hwnd);
             }
             0
-        }
+        }),
         WM_ERASEBKGND => 1,
         WM_DESTROY => {
             PostQuitMessage(0);
@@ -339,6 +444,7 @@ pub fn show(msg: &str) -> Result<(), String> {
         ui.items = vec![
             Item { label: "設定フォルダを開く", action: Action::OpenSettingsDir },
             Item { label: "テーマフォルダを開く", action: Action::OpenThemesDir },
+            Item { label: "メッセージログを開く", action: Action::OpenLogPanel },
         ];
         ui.font_title = make_font(-17, 600);
         ui.font_small = make_font(-12, 400);
@@ -358,9 +464,77 @@ pub fn show(msg: &str) -> Result<(), String> {
     run_window(WIDTH, height, x, y, 15_000)
 }
 
-/// slim "Amecord Loaded ^^" banner at the top of the screen
-pub fn banner(msg: &str) -> Result<(), String> {
+/// the in-discord message log panel (deleted=red, edited=yellow)
+pub fn log_panel() -> Result<(), String> {
     UI.with_borrow_mut(|ui| {
+        ui.mode = Mode::LogPanel;
+        ui.msg = String::new();
+        ui.items = Vec::new();
+        ui.font_title = make_font(-15, 600);
+        ui.font_item = make_font(-13, 400);
+        ui.scroll = 0;
+    });
+
+    let Some(parent) = wait_discord_window(10_000) else {
+        return Err("discord window not found".into());
+    };
+    let mut rc = RECT::default();
+    unsafe {
+        GetClientRect(parent, &mut rc);
+    }
+    let w = 480;
+    let h = (rc.bottom - rc.top).saturating_sub(50).max(300) as i32;
+    let x = (rc.right - rc.left) - w - 16;
+    let y = 30;
+
+    unsafe {
+        let inst = GetModuleHandleW(std::ptr::null());
+        let class = wide("amecord_widget");
+        let wc = WNDCLASSW {
+            style: 0,
+            lpfnWndProc: Some(wndproc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: inst,
+            hIcon: 0,
+            hCursor: LoadCursorW(0, IDC_ARROW),
+            hbrBackground: 0,
+            lpszMenuName: std::ptr::null(),
+            lpszClassName: class.as_ptr(),
+        };
+        RegisterClassW(&wc);
+
+        let hwnd = CreateWindowExW(
+            0,
+            class.as_ptr(),
+            wide("amecord").as_ptr(),
+            WS_CHILD | WS_VISIBLE,
+            x, y, w, h,
+            0, 0, inst, std::ptr::null_mut(),
+        );
+        if hwnd == 0 {
+            return Err("CreateWindowExW (panel) failed".into());
+        }
+        SetParent(hwnd, parent);
+        let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, 12, 12);
+        SetWindowRgn(hwnd, rgn, 1);
+        SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+        UpdateWindow(hwnd);
+        SetFocus(hwnd);
+        // 2s refresh (re-reads the log file), stays while discord lives
+        SetTimer(hwnd, 1, 2_000, 0);
+
+        let mut m: MSG = std::mem::zeroed();
+        while GetMessageW(&mut m, 0, 0, 0) > 0 {
+            TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+    }
+    Ok(())
+}
+
+/// slim "Amecord Loaded ^^" banner at the top of the screen
+pub fn banner(msg: &str) -> Result<(), String> {    UI.with_borrow_mut(|ui| {
         ui.mode = Mode::Banner;
         ui.msg = msg.to_string();
         ui.items = Vec::new();
@@ -415,6 +589,22 @@ fn main_window_of_pid(pid: u32) -> Option<isize> {
     best.map(|(h, _)| h)
 }
 
+/// wait for discord's main window to exist
+pub fn wait_discord_window(wait_ms: u32) -> Option<isize> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(wait_ms as u64);
+    loop {
+        if let Some(pid) = crate::discord::find_pid() {
+            if let Some(h) = main_window_of_pid(pid) {
+                return Some(h);
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
 /// draw the banner INSIDE discord: a child window parented to discord's main
 /// window, top center. it moves with the app and dies with it.
 pub fn banner_in_discord(msg: &str, wait_ms: u32) -> Result<(), String> {
@@ -425,18 +615,7 @@ pub fn banner_in_discord(msg: &str, wait_ms: u32) -> Result<(), String> {
         ui.font_item = make_font(-14, 600);
     });
 
-    // wait for discord's window to exist
-    let mut parent = None;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(wait_ms as u64);
-    while parent.is_none() && std::time::Instant::now() < deadline {
-        if let Some(pid) = crate::discord::find_pid() {
-            parent = main_window_of_pid(pid);
-        }
-        if parent.is_none() {
-            std::thread::sleep(std::time::Duration::from_millis(500));
-        }
-    }
-    let parent = parent.ok_or("discord window not found")?;
+    let parent = wait_discord_window(wait_ms).ok_or("discord window not found")?;
 
     let mut rc = RECT::default();
     unsafe {
