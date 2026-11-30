@@ -2,9 +2,11 @@ mod actions;
 mod detect;
 mod discord;
 mod font;
+mod logger;
 mod pe;
 mod prefs;
 mod sidecar;
+mod sqlite;
 mod widget;
 mod win;
 
@@ -24,9 +26,10 @@ fn main() {
     while let Some(a) = pending.take().or_else(|| it.next().cloned()) {
         match a.as_str() {
             "status" | "patch" | "unpatch" | "widget" | "dev" | "premium" | "start"
-            | "prefs-restore" | "font" => cmd = a.clone(),
-            "on" | "off" if cmd == "dev" || cmd == "premium" => arg_val = Some(a.clone()),
+            | "prefs-restore" | "font" | "log" | "watch" => cmd = a.clone(),
+            "on" | "off" if cmd == "dev" || cmd == "premium" || cmd == "log" => arg_val = Some(a.clone()),
             "list" | "reset" if cmd == "font" => arg_val = Some(a.clone()),
+            "scan" if cmd == "log" => arg_val = Some(a.clone()),
             _ if cmd == "font" && (arg_val.is_none() || !a.starts_with("--")) => {
                 // family names contain spaces: join everything non-flag
                 let part = arg_val.take().unwrap_or_default();
@@ -58,7 +61,7 @@ fn main() {
             "--exe" => exe = it.next().map(PathBuf::from),
             _ => {
                 eprintln!("unknown arg: {}", a);
-                eprintln!("usage: amecord [status|patch|unpatch|premium|dev|font|start|widget|prefs-restore] [--exe <path>] [--no-kill] [--no-launch] [--msg <text>]");
+                eprintln!("usage: amecord [status|patch|unpatch|premium|dev|font|start|log|watch|widget|prefs-restore]");
                 std::process::exit(2);
             }
         }
@@ -85,6 +88,13 @@ fn main() {
         "start" => actions::start(&exe),
         "prefs-restore" => actions::prefs_restore(&exe, &opts),
         "font" => actions::font_cmd(&exe, &opts, arg_val.as_deref()),
+        "log" => match arg_val.as_deref() {
+            Some("scan") => logger::scan_summary(&exe),
+            Some("on") => logger::spawn_watcher(&exe),
+            Some("off") => logger::stop_watcher(),
+            _ => logger::view(50),
+        },
+        "watch" => logger::watch(&exe),
         _ => unreachable!(),
     };
     if let Err(e) = r {
