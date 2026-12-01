@@ -21,6 +21,15 @@ amecord status     # 状態確認
 
 unpatchはサイドカーなしでも動きます。パッチが上書きするのは各関数の先頭数バイトだけで、その元のバイトはシグネチャが一致する全てのビルドで同じなので、どのバージョンでpatchしても `unpatch` 一発で戻せます。
 
+## インジェクト(hook DLL)
+
+```
+cargo build --release        # amecord.exe と amecord_hook.dll ができる(同じ場所に置く)
+amecord inject               # 起動中のDiscordにそのまま読み込む(再起動不要)
+```
+
+Discordが起動してなければ、suspendedで起動してから読み込む。`--pid N` で任意のプロセスを指定もできる。読み込まれたDLLは `%LOCALAPPDATA%\DiscordPhoenix\amecord_hook.log` にpidとexeパスを書く(動作確認用)。ここからプロセス内処理(GPUIフック、チャット内の削除メッセージ表示等)を伸ばしていく。
+
 ## テーマ
 
 外観設定のカスタムテーマエディタを `premium on` で解放できます。`%LOCALAPPDATA%\DiscordPhoenix\themes\` はテーマファイル置き場として用意済み(自動適用は開発中)。
@@ -31,7 +40,7 @@ unpatchはサイドカーなしでも動きます。パッチが上書きする�
 cargo build --release
 ```
 
-依存クレートなし。Windows x64用です。
+依存クレートなし。Windows x64用です。(`hook/` のDLLも同様)
 
 ## 仕組み(要約)
 

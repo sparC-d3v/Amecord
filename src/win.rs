@@ -190,7 +190,58 @@ extern "system" {
     pub fn Process32FirstW(snap: isize, entry: *mut PROCESSENTRY32W) -> BOOL;
     pub fn Process32NextW(snap: isize, entry: *mut PROCESSENTRY32W) -> BOOL;
     pub fn CloseHandle(h: isize) -> BOOL;
+    pub fn OpenProcess(access: DWORD, inherit: BOOL, pid: DWORD) -> isize;
+    pub fn VirtualAllocEx(proc_: isize, addr: isize, size: usize, typ: DWORD, protect: DWORD) -> isize;
+    pub fn VirtualFreeEx(proc_: isize, addr: isize, size: usize, typ: DWORD) -> BOOL;
+    pub fn WriteProcessMemory(proc_: isize, addr: isize, buf: *const c_void, size: usize, written: *mut usize) -> BOOL;
+    pub fn CreateRemoteThread(proc_: isize, attr: *mut c_void, stack: usize, start: isize, param: *mut c_void, flags: DWORD, tid: *mut DWORD) -> isize;
+    pub fn ResumeThread(thread: isize) -> DWORD;
+    pub fn WaitForSingleObject(h: isize, ms: DWORD) -> DWORD;
+    pub fn GetExitCodeThread(h: isize, code: *mut DWORD) -> BOOL;
+    pub fn GetProcAddress(mod_: isize, name: *const u8) -> isize;
+    pub fn CreateProcessW(
+        app: *const u16, cmd: *mut u16, pa: *mut c_void, ta: *mut c_void, inherit: BOOL,
+        flags: DWORD, env: *mut c_void, dir: *const u16, si: *mut STARTUPINFOW, pi: *mut PROCESS_INFORMATION,
+    ) -> BOOL;
 }
+
+#[repr(C)]
+pub struct STARTUPINFOW {
+    pub cb: DWORD,
+    pub reserved: *mut u16,
+    pub desktop: *mut u16,
+    pub title: *mut u16,
+    pub x: DWORD,
+    pub y: DWORD,
+    pub w: DWORD,
+    pub h: DWORD,
+    pub countx: DWORD,
+    pub county: DWORD,
+    pub fill: DWORD,
+    pub flags: DWORD,
+    pub showcmd: u16,
+    pub cbres2: u16,
+    pub cbres: u16,
+    pub stdin: isize,
+    pub stdout: isize,
+    pub stderr: isize,
+}
+
+#[repr(C)]
+pub struct PROCESS_INFORMATION {
+    pub process: isize,
+    pub thread: isize,
+    pub pid: DWORD,
+    pub tid: DWORD,
+}
+
+pub const PROCESS_ALL_ACCESS: DWORD = 0x001F_0FFF;
+pub const MEM_COMMIT: DWORD = 0x1000;
+pub const MEM_RESERVE: DWORD = 0x2000;
+pub const MEM_RELEASE: DWORD = 0x8000;
+pub const PAGE_READWRITE: DWORD = 0x04;
+pub const CREATE_SUSPENDED: DWORD = 0x4;
+pub const INFINITE: DWORD = 0xFFFF_FFFF;
 
 #[link(name = "gdi32")]
 extern "system" {

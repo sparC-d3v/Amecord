@@ -3,6 +3,7 @@ mod cfg;
 mod detect;
 mod discord;
 mod font;
+mod inject;
 mod logger;
 mod pe;
 mod prefs;
@@ -18,6 +19,7 @@ fn main() {
     let mut cmd = "status".to_string();
     let mut arg_val: Option<String> = None;
     let mut exe: Option<PathBuf> = None;
+    let mut pid: Option<u32> = None;
     let mut msg = String::new();
     let mut banner = false;
     let mut in_app = false;
@@ -28,7 +30,7 @@ fn main() {
         match a.as_str() {
             "status" | "patch" | "unpatch" | "widget" | "dev" | "premium" | "start"
             | "prefs-restore" | "font" | "log" | "watch" | "panel" | "gate" | "killswitch"
-            | "messagelogger" => cmd = a.clone(),
+            | "messagelogger" | "inject" => cmd = a.clone(),
             "on" | "off" if matches!(cmd.as_str(), "dev" | "premium" | "log" | "gate" | "killswitch" | "messagelogger") => {
                 arg_val = Some(a.clone());
             }
@@ -49,7 +51,7 @@ fn main() {
                         || matches!(
                             next.as_str(),
                             "status" | "patch" | "unpatch" | "widget" | "dev" | "premium" | "start"
-                                | "prefs-restore" | "font" | "list" | "reset" | "on" | "off"
+                                | "prefs-restore" | "font" | "list" | "reset" | "on" | "off" | "inject"
                         )
                     {
                         pending = Some(next.clone());
@@ -60,9 +62,10 @@ fn main() {
                 msg = parts.join(" ");
             }
             "--exe" => exe = it.next().map(PathBuf::from),
+            "--pid" => pid = it.next().and_then(|v| v.parse().ok()),
             _ => {
                 eprintln!("unknown arg: {}", a);
-                eprintln!("usage: amecord [status|patch|unpatch|gate|dev|killswitch|premium|messagelogger|font|start|panel|log|widget] [on|off|<family>]");
+                eprintln!("usage: amecord [status|patch|unpatch|gate|dev|killswitch|premium|messagelogger|font|start|inject|panel|log|widget] [on|off|<family>]");
                 std::process::exit(2);
             }
         }
@@ -94,6 +97,7 @@ fn main() {
         }
         "font" => actions::font_cmd(&exe, &opts, arg_val.as_deref()),
         "start" => actions::start(&exe),
+        "inject" => inject::inject(&exe, pid),
         "prefs-restore" => actions::prefs_restore(&exe, &opts),
         "panel" => widget::log_panel(),
         "log" => match arg_val.as_deref() {

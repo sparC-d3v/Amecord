@@ -3,6 +3,9 @@ name = "amecord"
 version = "0.5.0"
 edition = "2021"
 
+[workspace]
+members = ["hook"]
+
 [profile.release]
 opt-level = 3
 lto = true

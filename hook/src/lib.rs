@@ -1,0 +1,99 @@
+// amecord in-process hook dll. loaded by `amecord inject`.
+// keep this small: everything here runs inside discord's address space.
+
+#![allow(non_snake_case)]
+
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::os::raw::{c_int, c_void};
+use std::time::SystemTime;
+
+const VERSION: &str = "0.1.0";
+
+type HINSTANCE = isize;
+type DWORD = u32;
+type BOOL = i32;
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetModuleFileNameW(inst: HINSTANCE, buf: *mut u16, len: DWORD) -> DWORD;
+    fn GetModuleHandleW(name: *const u16) -> HINSTANCE;
+    fn GetCurrentProcessId() -> DWORD;
+}
+
+fn log_dir() -> Option<std::path::PathBuf> {
+    let base = std::env::var("LOCALAPPDATA").ok()?;
+    let dir = std::path::PathBuf::from(base).join("DiscordPhoenix");
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn exe_path() -> String {
+    let mut buf = [0u16; 1024];
+    let n = unsafe { GetModuleFileNameW(0, buf.as_mut_ptr(), buf.len() as DWORD) } as usize;
+    String::from_utf16_lossy(&buf[..n.min(buf.len())])
+}
+
+fn now_text() -> String {
+    let d = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+    let secs = d.as_secs() + 9 * 3600; // jst, good enough for a log line
+    let (days, rem) = (secs / 86400, secs % 86400);
+    let (h, m, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
+    // days since 1970 -> y/m/d, civil from days algorithm
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let mth = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if mth <= 2 { y + 1 } else { y };
+    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", y, mth, day, h, m, s)
+}
+
+fn append_log(line: &str) {
+    let Some(dir) = log_dir() else { return };
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(dir.join("amecord_hook.log")) {
+        let _ = writeln!(f, "{}", line);
+    }
+}
+
+fn init() {
+    // give the host a moment to finish booting before we touch anything
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    append_log(&format!(
+        "{} pid={} exe={} hook={}",
+        now_text(),
+        unsafe { GetCurrentProcessId() },
+        exe_path(),
+        VERSION
+    ));
+}
+
+#[no_mangle]
+extern "system" fn DllMain(_inst: HINSTANCE, reason: DWORD, _reserved: *mut c_void) -> BOOL {
+    const DLL_PROCESS_ATTACH: DWORD = 1;
+    if reason == DLL_PROCESS_ATTACH {
+        std::thread::spawn(init);
+    }
+    1
+}
+
+// exported so the loader can verify the dll actually loaded and is ours
+#[no_mangle]
+pub extern "system" fn amecord_hook_version() -> c_int {
+    // 0x0001_0000 = major.minor packed
+    0x0001_0000
+}
+
+// referenced so GetModuleHandleW import stays used; cheap handle cache for later hooks
+#[allow(dead_code)]
+fn self_module() -> HINSTANCE {
+    unsafe { GetModuleHandleW(wide("amecord_hook.dll").as_ptr()) }
+}
