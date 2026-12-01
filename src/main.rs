@@ -1,17 +1,4 @@
-mod actions;
-mod cfg;
-mod detect;
-mod discord;
-mod font;
-mod inject;
-mod logger;
-mod pe;
-mod prefs;
-mod sidecar;
-mod sqlite;
-mod widget;
-mod win;
-
+use amecord::{actions, inject, logger, widget};
 use std::path::PathBuf;
 
 fn main() {

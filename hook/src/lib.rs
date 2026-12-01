@@ -19,6 +19,9 @@ extern "system" {
     fn GetModuleFileNameW(inst: HINSTANCE, buf: *mut u16, len: DWORD) -> DWORD;
     fn GetModuleHandleW(name: *const u16) -> HINSTANCE;
     fn GetCurrentProcessId() -> DWORD;
+    fn GetCurrentProcess() -> isize;
+    fn VirtualProtect(addr: *mut c_void, size: usize, protect: DWORD, old: *mut DWORD) -> BOOL;
+    fn FlushInstructionCache(proc_: isize, addr: *const c_void, size: DWORD) -> BOOL;
 }
 
 fn log_dir() -> Option<std::path::PathBuf> {
@@ -74,6 +77,70 @@ fn init() {
         exe_path(),
         VERSION
     ));
+    patch_in_memory();
+}
+
+// apply the same byte patches `amecord patch` writes to disk, but straight to
+// the loaded image. started suspended -> runs before any discord code, so the
+// gate never even sees the real check. on a live inject it only matters for
+// checks that run later (killswitch timer, dev gates).
+fn patch_in_memory() {
+    let exe = exe_path();
+    let path = std::path::PathBuf::from(&exe);
+    let Ok(data) = std::fs::read(&path) else {
+        append_log(&format!("{} exe unreadable, skipping patches", now_text()));
+        return;
+    };
+    let Ok(site) = amecord::detect::locate(&data) else {
+        // normal for non-phoenix hosts, that's fine
+        append_log(&format!("{} host is not a phoenix build, no patches", now_text()));
+        return;
+    };
+    let Some(dir) = path.parent().and_then(|p| p.parent()) else { return };
+    let cfg = amecord::cfg::read(dir);
+    let pe = amecord::pe::Pe::parse(&data);
+    let image = unsafe { GetModuleHandleW(std::ptr::null()) } as u64;
+
+    let mut recs = Vec::new();
+    if cfg.gate {
+        recs.extend(amecord::actions::gate_recs(&site, &data));
+    }
+    if cfg.dev {
+        recs.extend(amecord::actions::dev_recs(&site, &data));
+    }
+    if cfg.killswitch {
+        recs.extend(amecord::actions::kill_recs(&site, &data));
+        recs.extend(amecord::actions::expiry_recs(&site, &data));
+    }
+
+    let mut ok = 0usize;
+    for r in &recs {
+        if let Some(rva) = pe.off_to_rva(r.off) {
+            if write_mem(image + rva as u64, &r.new) {
+                ok += 1;
+            }
+        }
+    }
+    append_log(&format!(
+        "{} patched {}/{} sites (gate={} dev={} killswitch={})",
+        now_text(), ok, recs.len(), cfg.gate, cfg.dev, cfg.killswitch
+    ));
+}
+
+fn write_mem(addr: u64, bytes: &[u8]) -> bool {
+    unsafe {
+        let a = addr as *mut c_void;
+        let mut old = 0u32;
+        // PAGE_EXECUTE_READWRITE
+        if VirtualProtect(a, bytes.len(), 0x40, &mut old) == 0 {
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), addr as *mut u8, bytes.len());
+        let mut tmp = 0u32;
+        VirtualProtect(a, bytes.len(), old, &mut tmp);
+        FlushInstructionCache(GetCurrentProcess(), a, bytes.len() as DWORD);
+        true
+    }
 }
 
 #[no_mangle]

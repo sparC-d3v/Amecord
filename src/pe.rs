@@ -110,3 +110,27 @@ pub fn func_bounds(funcs: &[(u32, u32)], rva: u32) -> Option<(u32, u32)> {
     let f = funcs[lo - 1];
     (f.0 <= rva && rva < f.1).then_some(f)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // only runs when a phoenix exe is around; the hook dll depends on this
+    // mapping being exact, so keep a real cross-check in the tree
+    #[test]
+    fn off_to_rva_matches_detect() {
+        let p = std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap())
+            .join(r"DiscordPhoenix\app\Discord.exe");
+        if !p.exists() {
+            return;
+        }
+        let data = std::fs::read(&p).unwrap();
+        let pe = Pe::parse(&data);
+        let site = crate::detect::locate(&data).unwrap();
+        assert_eq!(pe.off_to_rva(site.check_off), Some(site.check_fn.0));
+        assert_eq!(pe.off_to_rva(site.allowed_off), Some(site.allowed_fn.0));
+        for (_, off) in &site.dev_sites {
+            assert!(pe.off_to_rva(*off).is_some());
+        }
+    }
+}

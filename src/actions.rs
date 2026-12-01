@@ -1,4 +1,4 @@
-use crate::cfg::{self, Cfg};
+﻿use crate::cfg::{self, Cfg};
 use crate::detect::{
     find_from, locate, state_of, Site, St, BUILD_TAG, ORIG_ALLOWED, ORIG_CHECK, PATCH_ALLOWED,
     PATCH_CHECK,
@@ -61,7 +61,7 @@ fn ensure_writable(exe: &Path, opts: &Opts) -> Result<(), String> {
         return Ok(());
     }
     if opts.no_kill {
-        return Err("Discord が起動中です (--no-kill)".into());
+        return Err("Discord 縺瑚ｵｷ蜍穂ｸｭ縺ｧ縺・(--no-kill)".into());
     }
     println!("closing Discord ...");
     discord::kill();
@@ -125,7 +125,7 @@ pub fn status(exe: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn gate_recs(site: &Site, data: &[u8]) -> Vec<Rec> {
+pub fn gate_recs(site: &Site, data: &[u8]) -> Vec<Rec> {
     let (cs, as_) = state_of(data, site);
     let mut recs = Vec::new();
     if cs == St::Original {
@@ -177,7 +177,7 @@ fn gate_revert(site: &Site, data: &mut Vec<u8>, recs: &Option<Vec<Rec>>) -> bool
     true
 }
 
-fn dev_recs(site: &Site, data: &[u8]) -> Vec<Rec> {
+pub fn dev_recs(site: &Site, data: &[u8]) -> Vec<Rec> {
     let mut recs = Vec::new();
     for (f, off) in &site.dev_sites {
         if dev_state(data, *off) == St::Original {
@@ -213,7 +213,7 @@ fn dev_revert(site: &Site, data: &mut Vec<u8>) -> bool {
     changed
 }
 
-fn kill_recs(site: &Site, data: &[u8]) -> Vec<Rec> {
+pub fn kill_recs(site: &Site, data: &[u8]) -> Vec<Rec> {
     let mut recs = Vec::new();
     if let (Some(f), Some(off)) = (&site.kill_fn, site.kill_site_off) {
         if kill_state(data, off) == St::Original {
@@ -238,7 +238,7 @@ fn kill_revert(site: &Site, data: &mut Vec<u8>) -> bool {
     false
 }
 
-fn expiry_recs(site: &Site, data: &[u8]) -> Vec<Rec> {
+pub fn expiry_recs(site: &Site, data: &[u8]) -> Vec<Rec> {
     let mut recs = Vec::new();
     if let (Some(f), Some(off)) = (&site.expiry_fn, site.expiry_site_off) {
         if expiry_state(data, off) == St::Original {

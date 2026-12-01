@@ -1,0 +1,13 @@
+pub mod actions;
+pub mod cfg;
+pub mod detect;
+pub mod discord;
+pub mod font;
+pub mod inject;
+pub mod logger;
+pub mod pe;
+pub mod prefs;
+pub mod sidecar;
+pub mod sqlite;
+pub mod widget;
+pub mod win;

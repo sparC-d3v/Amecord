@@ -9,3 +9,6 @@ version = "0.5.0"
 [[package]]
 name = "amecord_hook"
 version = "0.1.0"
+dependencies = [
+ "amecord",
+]
