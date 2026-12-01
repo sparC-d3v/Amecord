@@ -390,7 +390,7 @@ fn make_font(h: i32, weight: i32) -> isize {
 fn run_window(width: i32, height: i32, x: i32, y: i32, timer_ms: u32) -> Result<(), String> {
     unsafe {
         let inst = GetModuleHandleW(std::ptr::null());
-        let class = wide("amecord_widget");
+        let class = wide("amecord_flyout");
         let wc = WNDCLASSW {
             style: 0,
             lpfnWndProc: Some(wndproc),
@@ -489,7 +489,7 @@ pub fn log_panel() -> Result<(), String> {
 
     unsafe {
         let inst = GetModuleHandleW(std::ptr::null());
-        let class = wide("amecord_widget");
+        let class = wide("amecord_logpanel");
         let wc = WNDCLASSW {
             style: 0,
             lpfnWndProc: Some(wndproc),
@@ -507,21 +507,19 @@ pub fn log_panel() -> Result<(), String> {
         let hwnd = CreateWindowExW(
             0,
             class.as_ptr(),
-            wide("amecord").as_ptr(),
+            std::ptr::null(),
             WS_CHILD | WS_VISIBLE,
             x, y, w, h,
-            0, 0, inst, std::ptr::null_mut(),
+            parent, 0, inst, std::ptr::null_mut(),
         );
         if hwnd == 0 {
             return Err("CreateWindowExW (panel) failed".into());
         }
-        SetParent(hwnd, parent);
         let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, 12, 12);
         SetWindowRgn(hwnd, rgn, 1);
         SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
         UpdateWindow(hwnd);
         SetFocus(hwnd);
-        // 2s refresh (re-reads the log file), stays while discord lives
         SetTimer(hwnd, 1, 2_000, 0);
 
         let mut m: MSG = std::mem::zeroed();
@@ -628,7 +626,7 @@ pub fn banner_in_discord(msg: &str, wait_ms: u32) -> Result<(), String> {
 
     unsafe {
         let inst = GetModuleHandleW(std::ptr::null());
-        let class = wide("amecord_widget");
+        let class = wide("amecord_banner");
         let wc = WNDCLASSW {
             style: 0,
             lpfnWndProc: Some(wndproc),
@@ -646,16 +644,14 @@ pub fn banner_in_discord(msg: &str, wait_ms: u32) -> Result<(), String> {
         let hwnd = CreateWindowExW(
             0,
             class.as_ptr(),
-            wide("amecord").as_ptr(),
+            std::ptr::null(),
             WS_CHILD | WS_VISIBLE,
             x, y, bw, bh,
-            0, 0, inst, std::ptr::null_mut(),
+            parent, 0, inst, std::ptr::null_mut(),
         );
         if hwnd == 0 {
-            return Err("CreateWindowExW (child) failed".into());
+            return Err("CreateWindowExW (banner child) failed".into());
         }
-        SetParent(hwnd, parent);
-        // rounded corners via region (dwm rounding is top-level only)
         let rgn = CreateRoundRectRgn(0, 0, bw + 1, bh + 1, 16, 16);
         SetWindowRgn(hwnd, rgn, 1);
         SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);

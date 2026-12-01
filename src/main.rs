@@ -21,7 +21,7 @@ fn main() {
     let mut msg = String::new();
     let mut banner = false;
     let mut in_app = false;
-    let mut opts = actions::Opts { no_kill: false, no_launch: false };
+    let mut opts = actions::Opts { no_kill: false, no_launch: false, no_watch: false };
     let mut it = args.iter().skip(1).peekable();
     let mut pending: Option<String> = None;
     while let Some(a) = pending.take().or_else(|| it.next().cloned()) {
@@ -39,6 +39,7 @@ fn main() {
             }
             "--no-kill" => opts.no_kill = true,
             "--no-launch" => opts.no_launch = true,
+            "--no-watch" => opts.no_watch = true,
             "--banner" => banner = true,
             "--in-app" => in_app = true,
             "--msg" => {

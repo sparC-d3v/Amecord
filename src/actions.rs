@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 pub struct Opts {
     pub no_kill: bool,
     pub no_launch: bool,
+    pub no_watch: bool,
 }
 
 fn write_at(exe: &Path, off: usize, bytes: &[u8]) -> std::io::Result<()> {
@@ -53,6 +54,9 @@ fn launch_once(exe: &Path) {
 }
 
 fn ensure_writable(exe: &Path, opts: &Opts) -> Result<(), String> {
+    if !exe.exists() {
+        return Err(format!("file not found: {}", exe.display()));
+    }
     if !discord::locked(exe) {
         return Ok(());
     }
@@ -107,10 +111,10 @@ pub fn status(exe: &Path) -> Result<(), String> {
     let dir = data_dir(exe);
     let cfg = cfg::read(&dir);
 
-    println!("gate        : {:?}", if cs == St::Patched { "on" } else { "off" });
-    println!("dev         : {:?}", if site.dev_sites.iter().any(|(_f, off)| dev_state(&data, *off) == St::Patched) { "on" } else { "off" });
+    println!("gate        : {}", if cs == St::Patched { "on" } else { "off" });
+    println!("dev         : {}", if site.dev_sites.iter().any(|(_f, off)| dev_state(&data, *off) == St::Patched) { "on" } else { "off" });
     match (&site.kill_fn, site.kill_site_off) {
-        (Some(_), Some(off)) => println!("killswitch  : {:?}", if kill_state(&data, off) == St::Patched { "on" } else { "off" }),
+        (Some(_), Some(off)) => println!("killswitch  : {}", if kill_state(&data, off) == St::Patched { "on" } else { "off" }),
         _ => println!("killswitch  : n/a"),
     }
     println!("premium     : {}", if crate::prefs::get(&dir, "libdiscord.premium_type_override").is_some() { "on" } else { "off" });
@@ -319,9 +323,9 @@ pub fn toggle(exe: &Path, opts: &Opts, feature: &str, on: bool) -> Result<(), St
         }
         "messagelogger" => {
             c.messagelogger = on;
-            if on {
+            if on && !opts.no_watch {
                 logger::spawn_watcher(exe)?;
-            } else {
+            } else if !on {
                 logger::stop_watcher();
             }
         }
@@ -381,14 +385,13 @@ pub fn patch(exe: &Path, opts: &Opts) -> Result<(), String> {
         }
         let _ = crate::prefs::set(&dir, "libdiscord.developer_options", "true");
     }
-    if c.messagelogger {
+    if c.messagelogger && !opts.no_watch {
         logger::spawn_watcher(exe)?;
     }
 
     println!("[ok] amecord applied");
     if !opts.no_launch {
         launch_once(exe);
-        println!("[ok] discord started");
         show_banner("Amecord Loaded ^^");
     }
     Ok(())

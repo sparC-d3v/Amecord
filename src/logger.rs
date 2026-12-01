@@ -267,10 +267,28 @@ pub fn watch(exe: &Path) -> Result<(), String> {
     }
 }
 
+// start the watcher so it outlives us: null stdio (a child holding our stdout
+// pipe would keep whoever captured our output waiting forever) and try to
+// break away from any job object that tracks the process tree
+fn spawn_detached(me: &Path) -> std::io::Result<std::process::Child> {
+    use std::os::windows::process::CommandExt;
+    let base = || {
+        let mut c = std::process::Command::new(me);
+        c.arg("watch")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        c
+    };
+    match base().creation_flags(0x0800_0000 | 0x0100_0000).spawn() {
+        Ok(c) => Ok(c), // NO_WINDOW | BREAKAWAY_FROM_JOB
+        Err(_) => base().creation_flags(0x0800_0000).spawn(),
+    }
+}
+
 pub fn spawn_watcher(exe: &Path) -> Result<(), String> {
     let dir = std::env::var("LOCALAPPDATA").unwrap_or_default();
     let pidfile = PathBuf::from(dir).join(r"DiscordPhoenix\amelog.pid");
-    // don't spawn a second watcher
     if let Ok(txt) = fs::read_to_string(&pidfile) {
         if let Ok(pid) = txt.trim().parse::<u32>() {
             let alive = std::process::Command::new("tasklist")
@@ -279,18 +297,13 @@ pub fn spawn_watcher(exe: &Path) -> Result<(), String> {
                 .map(|o| String::from_utf8_lossy(&o.stdout).contains("amecord"))
                 .unwrap_or(false);
             if alive {
-                println!("[i] watcher already running (pid {})", pid);
                 return Ok(());
             }
         }
     }
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
-    let child = std::process::Command::new(me)
-        .arg("watch")
-        .spawn()
-        .map_err(|e| format!("spawn: {}", e))?;
+    let child = spawn_detached(&me).map_err(|e| format!("spawn: {}", e))?;
     fs::write(&pidfile, child.id().to_string()).ok();
-    println!("[ok] messagelogger watch started (pid {})", child.id());
     Ok(())
 }
 
