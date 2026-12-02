@@ -264,7 +264,11 @@ fn expiry_revert(site: &Site, data: &mut Vec<u8>) -> bool {
 }
 
 pub fn toggle(exe: &Path, opts: &Opts, feature: &str, on: bool) -> Result<(), String> {
-    ensure_writable(exe, opts)?;
+    // only the byte-patch features need the exe; prefs/watcher ones must not
+    // touch discord while it runs
+    if matches!(feature, "gate" | "dev" | "killswitch") {
+        ensure_writable(exe, opts)?;
+    }
     let dir = data_dir(exe);
     let mut c = cfg::read(&dir);
 

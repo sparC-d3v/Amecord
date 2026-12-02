@@ -302,7 +302,19 @@ pub fn spawn_watcher(exe: &Path) -> Result<(), String> {
         }
     }
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
-    let child = spawn_detached(&me).map_err(|e| format!("spawn: {}", e))?;
+    // run the watcher from a stable copy so a cargo rebuild never fights the
+    // running process over amecord.exe
+    let dir = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    let watch_exe = PathBuf::from(dir).join(r"DiscordPhoenix\amecord_watch.exe");
+    let src = if me.ends_with("amecord_watch.exe") {
+        me.clone()
+    } else {
+        match fs::copy(&me, &watch_exe) {
+            Ok(_) => watch_exe,
+            Err(_) => me.clone(),
+        }
+    };
+    let child = spawn_detached(&src).map_err(|e| format!("spawn: {}", e))?;
     fs::write(&pidfile, child.id().to_string()).ok();
     Ok(())
 }

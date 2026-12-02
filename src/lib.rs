@@ -7,6 +7,7 @@ pub mod inject;
 pub mod logger;
 pub mod pe;
 pub mod prefs;
+pub mod recon;
 pub mod sidecar;
 pub mod sqlite;
 pub mod widget;

@@ -26,6 +26,7 @@ enum Action {
     OpenSettingsDir,
     OpenThemesDir,
     OpenLogPanel,
+    OpenAmecordSettings,
 }
 
 struct Item {
@@ -38,6 +39,7 @@ enum Mode {
     Flyout,
     Banner,
     LogPanel,
+    SettingsPanel,
 }
 
 struct Ui {
@@ -53,6 +55,7 @@ struct Ui {
     tracking: bool,
     scroll: i32,   // px scrolled up from the bottom (log panel)
     wheel_acc: i32,
+    confirm: Option<usize>, // settings row armed for a second click
 }
 
 thread_local! {
@@ -69,7 +72,21 @@ thread_local! {
         tracking: false,
         scroll: 0,
         wheel_acc: 0,
+        confirm: None,
     });
+}
+
+// (label, cfg key, safe to toggle while discord runs)
+const FEATURES: [(&str, &str, bool); 5] = [
+    ("ゲートバイパス", "gate", false),
+    ("開発者モード解放", "dev", false),
+    ("キルスイッチ無効化", "killswitch", false),
+    ("Premium機能解放", "premium", true),
+    ("メッセージロガー", "messagelogger", true),
+];
+
+fn settings_cfg() -> crate::cfg::Cfg {
+    crate::cfg::read(&data_dir())
 }
 
 fn data_dir() -> PathBuf {
@@ -131,6 +148,14 @@ fn open_dir(dir: &PathBuf) {
 fn spawn_panel() {
     let _ = std::env::current_exe().and_then(|me| {
         std::process::Command::new(me).arg("panel").spawn()
+    });
+}
+
+fn spawn_settings() {
+    let _ = std::env::current_exe().and_then(|me| {
+        let mut c = std::process::Command::new(me);
+        c.arg("settings");
+        c.spawn()
     });
 }
 
@@ -217,6 +242,68 @@ unsafe extern "system" fn wndproc(hwnd: isize, msg: u32, w: usize, l: isize) -> 
                 return 0;
             }
 
+            if ui.mode == Mode::SettingsPanel {
+                text(hdc, "Amecord", RECT { left: PAD, top: 10, right: w - 40, bottom: 32 }, COL_TXT, ui.font_title);
+                text(hdc, "×", RECT { left: w - 34, top: 6, right: w - 8, bottom: 32 }, COL_SUB, ui.font_title);
+
+                let sep = CreateSolidBrush(COL_SEP);
+                FillRect(hdc, &RECT { left: 0, top: 38, right: w, bottom: 39 }, sep);
+                DeleteObject(sep as *mut _);
+
+                let cfg = settings_cfg();
+                ui.rects.clear();
+                let mut y = 50;
+                for (i, (label, key, _live)) in FEATURES.iter().enumerate() {
+                    let rc = RECT { left: 4, top: y, right: w - 4, bottom: y + 44 };
+                    if ui.hover == Some(i) {
+                        let hb = CreateSolidBrush(COL_HOVER);
+                        FillRect(hdc, &rc, hb);
+                        DeleteObject(hb as *mut _);
+                    }
+                    text(
+                        hdc,
+                        label,
+                        RECT { left: PAD + 4, top: y, right: w - 90, bottom: y + 44 },
+                        if ui.hover == Some(i) { COL_TXT } else { COL_SUB },
+                        ui.font_item,
+                    );
+                    let on = match *key {
+                        "gate" => cfg.gate,
+                        "dev" => cfg.dev,
+                        "killswitch" => cfg.killswitch,
+                        "premium" => cfg.premium,
+                        _ => cfg.messagelogger,
+                    };
+                    let (pill_bg, pill_tx) = if on {
+                        (0x0024_7d_3a, COL_TXT) // green-ish
+                    } else {
+                        (0x003a_3e_42, COL_SUB)
+                    };
+                    let pill = RECT { left: w - 78, top: y + 12, right: w - 16, bottom: y + 32 };
+                    let pb = CreateSolidBrush(pill_bg);
+                    FillRect(hdc, &pill, pb);
+                    DeleteObject(pb as *mut _);
+                    text(hdc, if on { "ON" } else { "OFF" }, pill, pill_tx, ui.font_small);
+                    ui.rects.push(rc);
+                    y += 44;
+                }
+
+                let sep = CreateSolidBrush(COL_SEP);
+                FillRect(hdc, &RECT { left: 0, top: y + 4, right: w, bottom: y + 5 }, sep);
+                DeleteObject(sep as *mut _);
+
+                let note = if ui.confirm.is_some() {
+                    "もう一度クリックで適用 (Discordが再起動されます)".to_string()
+                } else if ui.status.is_empty() {
+                    "パッチ系の切替時はDiscordが再起動されます".to_string()
+                } else {
+                    ui.status.clone()
+                };
+                text(hdc, &note, RECT { left: PAD, top: y + 10, right: w - PAD, bottom: y + 40 }, COL_SUB, ui.font_small);
+                EndPaint(hwnd, &ps);
+                return 0;
+            }
+
             text(hdc, "Amecord", RECT { left: PAD, top: 12, right: w - PAD, bottom: 36 }, COL_TXT, ui.font_title);
             text(hdc, &ui.status, RECT { left: PAD, top: 36, right: w - PAD, bottom: 54 }, COL_SUB, ui.font_small);
 
@@ -290,7 +377,11 @@ unsafe extern "system" fn wndproc(hwnd: isize, msg: u32, w: usize, l: isize) -> 
             }
             0
         }),
-        WM_LBUTTONDOWN => UI.with_borrow(|ui| {
+        WM_LBUTTONDOWN => {
+            if UI.with_borrow(|ui| ui.mode == Mode::SettingsPanel) {
+                return settings_click(hwnd, l);
+            }
+            UI.with_borrow(|ui| {
             if ui.mode == Mode::Banner {
                 unsafe {
                     DestroyWindow(hwnd);
@@ -327,13 +418,15 @@ unsafe extern "system" fn wndproc(hwnd: isize, msg: u32, w: usize, l: isize) -> 
                     Action::OpenSettingsDir => open_dir(&data_dir()),
                     Action::OpenThemesDir => open_dir(&themes_dir()),
                     Action::OpenLogPanel => spawn_panel(),
+                    Action::OpenAmecordSettings => spawn_settings(),
                 }
                 unsafe {
                     DestroyWindow(hwnd);
                 }
             }
             0
-        }),
+            })
+        }
         WM_MOUSEWHEEL => UI.with_borrow_mut(|ui| {
             if ui.mode != Mode::LogPanel {
                 return 0;
@@ -362,7 +455,7 @@ unsafe extern "system" fn wndproc(hwnd: isize, msg: u32, w: usize, l: isize) -> 
             0
         }
         WM_TIMER => UI.with_borrow_mut(|ui| {
-            if ui.mode == Mode::LogPanel {
+            if ui.mode == Mode::LogPanel || ui.mode == Mode::SettingsPanel {
                 // refresh view; keep the window alive while discord lives
                 unsafe {
                     UpdateWindow(hwnd);
@@ -383,11 +476,122 @@ unsafe extern "system" fn wndproc(hwnd: isize, msg: u32, w: usize, l: isize) -> 
     }
 }
 
+// click handling for the settings window (owns its borrow because it mutates)
+fn settings_click(hwnd: isize, l: isize) -> isize {
+    let mx = (l & 0xFFFF) as u16 as i32;
+    let my = ((l >> 16) & 0xFFFF) as u16 as i32;
+    let mut rc = RECT::default();
+    unsafe {
+        GetClientRect(hwnd, &mut rc);
+    }
+    if mx >= rc.right - 34 && mx <= rc.right - 8 && my >= 6 && my <= 32 {
+        unsafe {
+            DestroyWindow(hwnd);
+        }
+        return 0;
+    }
+    UI.with_borrow_mut(|ui| {
+        let Some(i) = ui
+            .rects
+            .iter()
+            .position(|r| mx >= r.left && mx < r.right && my >= r.top && my < r.bottom)
+        else {
+            return;
+        };
+        let (label, key, live) = FEATURES[i];
+        let cfg = settings_cfg();
+        let on = match key {
+            "gate" => cfg.gate,
+            "dev" => cfg.dev,
+            "killswitch" => cfg.killswitch,
+            "premium" => cfg.premium,
+            _ => cfg.messagelogger,
+        };
+        // byte patches rewrite discord.exe: ask twice while it runs
+        if ui.confirm != Some(i) && !live && crate::discord::running() {
+            ui.confirm = Some(i);
+            ui.status.clear();
+            unsafe {
+                UpdateWindow(hwnd);
+            }
+            return;
+        }
+        ui.confirm = None;
+        let exe = data_dir().join(r"app\Discord.exe");
+        let opts = crate::actions::Opts { no_kill: false, no_launch: false, no_watch: false };
+        let res = crate::actions::toggle(&exe, &opts, key, !on);
+        ui.status = match res {
+            Ok(()) => format!("{} = {} ({})", label, if on { "off" } else { "on" }, key),
+            Err(e) => format!("[!] {}", e),
+        };
+        unsafe {
+            UpdateWindow(hwnd);
+        }
+    });
+    0
+}
+
+// staged window creation test: prints which step fails in odd contexts
+pub fn win_test() -> Result<(), String> {
+    let mut log = String::new();
+    unsafe {
+        let inst = GetModuleHandleW(std::ptr::null());
+
+        let mut wa = RECT::default();
+        let spi = SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut wa as *mut _ as *mut c_void, 0);
+        log.push_str(&format!("SPI ok={} err={} wa=({},{},{},{})\n",
+            spi, GetLastError(), wa.left, wa.top, wa.right, wa.bottom));
+
+        let class = wide("amecord_wintest");
+        let wc = WNDCLASSW {
+            style: 0,
+            lpfnWndProc: Some(wndproc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: inst,
+            hIcon: 0,
+            hCursor: LoadCursorW(0, IDC_ARROW),
+            hbrBackground: 0,
+            lpszMenuName: std::ptr::null(),
+            lpszClassName: class.as_ptr(),
+        };
+        let atm = RegisterClassW(&wc);
+        log.push_str(&format!("RegisterClass atom={} err={}\n", atm, GetLastError()));
+
+        let styles: [(&str, u32); 3] = [
+            ("popup+ex", WS_POPUP | WS_VISIBLE),
+            ("popup only", WS_POPUP),
+            ("overlapped", 0x00C0_0000 | WS_VISIBLE),
+        ];
+        for (name, style) in styles {
+            SetLastError(0xDEAD_BEEF);
+            let hwnd = CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                class.as_ptr(),
+                wide("t").as_ptr(),
+                style,
+                100, 100, 300, 200,
+                0, 0, inst, std::ptr::null_mut(),
+            );
+            log.push_str(&format!("create {} hwnd={} err={:X}\n", name, hwnd, GetLastError()));
+            if hwnd != 0 {
+                DestroyWindow(hwnd);
+            }
+        }
+    }
+    let _ = std::fs::write(std::env::temp_dir().join("amecord_wintest.txt"), &log);
+    print!("{}", log);
+    Ok(())
+}
+
 fn make_font(h: i32, weight: i32) -> isize {
     unsafe { CreateFontW(h, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI").as_ptr()) }
 }
 
 fn run_window(width: i32, height: i32, x: i32, y: i32, timer_ms: u32) -> Result<(), String> {
+    if std::env::var("AMECORD_WINDBG").map(|v| v == "1").unwrap_or(false) {
+        eprintln!("[win] {}x{} at {},{}", width, height, x, y);
+    }
     unsafe {
         let inst = GetModuleHandleW(std::ptr::null());
         let class = wide("amecord_flyout");
@@ -414,7 +618,8 @@ fn run_window(width: i32, height: i32, x: i32, y: i32, timer_ms: u32) -> Result<
             0, 0, inst, std::ptr::null_mut(),
         );
         if hwnd == 0 {
-            return Err("CreateWindowExW failed".into());
+            let err = unsafe { GetLastError() };
+            return Err(format!("CreateWindowExW failed (GetLastError={})", err));
         }
         let pref: u32 = DWMWCP_ROUND;
         DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &pref as *const u32 as *const c_void, 4);
@@ -442,6 +647,7 @@ pub fn show(msg: &str) -> Result<(), String> {
         ui.msg = msg.to_string();
         ui.status = status;
         ui.items = vec![
+            Item { label: "Amecord設定", action: Action::OpenAmecordSettings },
             Item { label: "設定フォルダを開く", action: Action::OpenSettingsDir },
             Item { label: "テーマフォルダを開く", action: Action::OpenThemesDir },
             Item { label: "メッセージログを開く", action: Action::OpenLogPanel },
@@ -529,6 +735,29 @@ pub fn log_panel() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// the amecord settings window (top level, survives discord restarts)
+pub fn settings_panel() -> Result<(), String> {
+    UI.with_borrow_mut(|ui| {
+        ui.mode = Mode::SettingsPanel;
+        ui.msg = String::new();
+        ui.status = String::new();
+        ui.confirm = None;
+        ui.items = Vec::new();
+        ui.font_title = make_font(-15, 600);
+        ui.font_small = make_font(-12, 400);
+        ui.font_item = make_font(-13, 400);
+    });
+
+    let height = 50 + FEATURES.len() as i32 * 44 + 50;
+    let mut wa = RECT::default();
+    unsafe {
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut wa as *mut _ as *mut c_void, 0);
+    }
+    let x = wa.right - WIDTH - 12;
+    let y = wa.top + 60;
+    run_window(WIDTH, height, x, y, 3_000)
 }
 
 /// slim "Amecord Loaded ^^" banner at the top of the screen

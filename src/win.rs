@@ -199,6 +199,8 @@ extern "system" {
     pub fn WaitForSingleObject(h: isize, ms: DWORD) -> DWORD;
     pub fn GetExitCodeThread(h: isize, code: *mut DWORD) -> BOOL;
     pub fn GetProcAddress(mod_: isize, name: *const u8) -> isize;
+    pub fn GetLastError() -> DWORD;
+    pub fn SetLastError(code: DWORD);
     pub fn CreateProcessW(
         app: *const u16, cmd: *mut u16, pa: *mut c_void, ta: *mut c_void, inherit: BOOL,
         flags: DWORD, env: *mut c_void, dir: *const u16, si: *mut STARTUPINFOW, pi: *mut PROCESS_INFORMATION,

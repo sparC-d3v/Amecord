@@ -1,5 +1,10 @@
-use amecord::{actions, inject, logger, widget};
+use amecord::{actions, inject, logger, recon, widget};
 use std::path::PathBuf;
+
+fn exe_offset(s: &str) -> usize {
+    let s = s.trim().trim_start_matches("0x");
+    usize::from_str_radix(s, 16).unwrap_or(0)
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -17,12 +22,14 @@ fn main() {
         match a.as_str() {
             "status" | "patch" | "unpatch" | "widget" | "dev" | "premium" | "start"
             | "prefs-restore" | "font" | "log" | "watch" | "panel" | "gate" | "killswitch"
-            | "messagelogger" | "inject" => cmd = a.clone(),
+            | "messagelogger" | "inject" | "xref" | "dump" | "settings" | "win-test" => cmd = a.clone(),
             "on" | "off" if matches!(cmd.as_str(), "dev" | "premium" | "log" | "gate" | "killswitch" | "messagelogger") => {
                 arg_val = Some(a.clone());
             }
             "list" | "reset" if cmd == "font" => arg_val = Some(a.clone()),
-            _ if (cmd == "font") && (arg_val.is_none() || !a.starts_with("--")) => {
+            _ if (cmd == "font" || cmd == "xref" || cmd == "dump")
+                && (arg_val.is_none() || !a.starts_with("--")) =>
+            {
                 let part = arg_val.take().unwrap_or_default();
                 arg_val = Some(if part.is_empty() { a.clone() } else { format!("{} {}", part, a) });
             }
@@ -52,7 +59,7 @@ fn main() {
             "--pid" => pid = it.next().and_then(|v| v.parse().ok()),
             _ => {
                 eprintln!("unknown arg: {}", a);
-                eprintln!("usage: amecord [status|patch|unpatch|gate|dev|killswitch|premium|messagelogger|font|start|inject|panel|log|widget] [on|off|<family>]");
+                eprintln!("usage: amecord [status|patch|unpatch|gate|dev|killswitch|premium|messagelogger|font|start|inject|panel|log|widget|xref|dump] [on|off|<family>]");
                 std::process::exit(2);
             }
         }
@@ -85,8 +92,25 @@ fn main() {
         "font" => actions::font_cmd(&exe, &opts, arg_val.as_deref()),
         "start" => actions::start(&exe),
         "inject" => inject::inject(&exe, pid),
+        "xref" => match arg_val.as_deref() {
+            Some(s) => recon::xref(&exe, s),
+            None => Err("usage: amecord xref <text>".into()),
+        },
+        "dump" => match arg_val.as_deref().and_then(|v| v.split_whitespace().next()) {
+            Some(off) => {
+                let len = arg_val
+                    .as_deref()
+                    .and_then(|v| v.split_whitespace().nth(1))
+                    .and_then(|v| usize::from_str_radix(v.trim_start_matches("0x"), 16).ok())
+                    .unwrap_or(0x80);
+                recon::dump(&exe, exe_offset(off), len)
+            }
+            None => Err("usage: amecord dump <hex offset> [len]".into()),
+        },
         "prefs-restore" => actions::prefs_restore(&exe, &opts),
         "panel" => widget::log_panel(),
+        "settings" => widget::settings_panel(),
+        "win-test" => widget::win_test(),
         "log" => match arg_val.as_deref() {
             Some("scan") => logger::scan_summary(&exe),
             Some("on") => logger::spawn_watcher(&exe),
