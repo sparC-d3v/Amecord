@@ -51,8 +51,16 @@ fn write(dir: &Path, entries: &[Entry]) -> Result<(), String> {
     let path = prefs_file(dir);
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, serialize(entries)).map_err(|e| format!("write: {}", e))?;
-    fs::rename(&tmp, &path).map_err(|e| format!("rename: {}", e))?;
-    Ok(())
+    // the client keeps the file open for a bit around boot/shutdown; wait it out
+    let mut last = String::new();
+    for _ in 0..8 {
+        match fs::rename(&tmp, &path) {
+            Ok(()) => return Ok(()),
+            Err(e) => last = format!("rename: {}", e),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    Err(last)
 }
 
 pub fn get(dir: &Path, key: &str) -> Option<String> {

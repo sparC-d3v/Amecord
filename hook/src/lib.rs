@@ -22,6 +22,65 @@ extern "system" {
     fn GetCurrentProcess() -> isize;
     fn VirtualProtect(addr: *mut c_void, size: usize, protect: DWORD, old: *mut DWORD) -> BOOL;
     fn FlushInstructionCache(proc_: isize, addr: *const c_void, size: DWORD) -> BOOL;
+    fn AddVectoredExceptionHandler(first: u32, handler: Option<unsafe extern "system" fn(*mut EXCEPTION_POINTERS) -> i32>) -> isize;
+    fn SetUnhandledExceptionFilter(f: Option<unsafe extern "system" fn(*mut EXCEPTION_POINTERS) -> i32>) -> isize;
+}
+
+// seh: our hooks run inside discord. if one of them faults, log where before
+// the process dies instead of crashing silently.
+#[repr(C)]
+struct EXCEPTION_RECORD {
+    code: u32,
+    flags: u32,
+    inner: *mut EXCEPTION_RECORD,
+    address: *mut c_void,
+    nparams: u32,
+    info: [usize; 15],
+}
+
+#[repr(C, align(16))]
+struct CONTEXT([u8; 1232]);
+
+#[repr(C)]
+struct EXCEPTION_POINTERS {
+    record: *mut EXCEPTION_RECORD,
+    context: *mut CONTEXT,
+}
+
+// x64 CONTEXT: RIP sits at 0xF8
+const CTX_RIP: usize = 0xF8;
+
+static CRASH_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static CRASH_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+unsafe extern "system" fn seh_probe(ep: *mut EXCEPTION_POINTERS) -> i32 {
+    use std::sync::atomic::Ordering;
+    let Some(ep) = ep.as_ref() else { return 0 };
+    let Some(rec) = ep.record.as_ref() else { return 0 };
+    match rec.code {
+        // access violation, illegal insn, priv insn, stack overflow
+        0xC000_0005 | 0xC000_001D | 0xC000_0096 | 0xC000_00FD => {}
+        _ => return 0, // c++ eh, breakpoints etc. flow through
+    }
+    if CRASH_COUNT.load(Ordering::Relaxed) > 32 || CRASH_BUSY.swap(true, Ordering::SeqCst) {
+        return 0; // crash loop or re-entry, stay out of the way
+    }
+    let rip = if ep.context.is_null() {
+        0u64
+    } else {
+        unsafe { *(ep.context.cast::<u64>().byte_add(CTX_RIP)) }
+    };
+    let image = unsafe { GetModuleHandleW(std::ptr::null()) } as u64;
+    let off = if rip > image { rip - image } else { 0 };
+    append_log(&format!(
+        "{} exception {:08X} rip=exe+{:X}",
+        now_text(),
+        rec.code,
+        off
+    ));
+    CRASH_COUNT.fetch_add(1, Ordering::Relaxed);
+    CRASH_BUSY.store(false, Ordering::SeqCst);
+    0 // always continue search, we only observe
 }
 
 fn log_dir() -> Option<std::path::PathBuf> {
@@ -68,10 +127,11 @@ fn append_log(line: &str) {
 }
 
 fn init() {
-    // give the host a moment to finish booting before we touch anything
-    std::thread::sleep(std::time::Duration::from_millis(1500));
+    // short pause only: when we get loaded into a suspended discord this must
+    // land before the client's own startup code reads the gate
+    std::thread::sleep(std::time::Duration::from_millis(300));
     append_log(&format!(
-        "{} pid={} exe={} hook={}",
+        "{} pid={} exe={} hook={} seh=armed",
         now_text(),
         unsafe { GetCurrentProcessId() },
         exe_path(),
@@ -85,6 +145,11 @@ fn init() {
 // gate never even sees the real check. on a live inject it only matters for
 // checks that run later (killswitch timer, dev gates).
 fn patch_in_memory() {
+    // escape hatch for bisecting boot crashes
+    if std::env::var("AMECORD_NOPATCH").map(|v| v == "1").unwrap_or(false) {
+        append_log(&format!("{} patch skipped (AMECORD_NOPATCH)", now_text()));
+        return;
+    }
     let exe = exe_path();
     let path = std::path::PathBuf::from(&exe);
     let Ok(data) = std::fs::read(&path) else {
@@ -147,6 +212,13 @@ fn write_mem(addr: u64, bytes: &[u8]) -> bool {
 extern "system" fn DllMain(_inst: HINSTANCE, reason: DWORD, _reserved: *mut c_void) -> BOOL {
     const DLL_PROCESS_ATTACH: DWORD = 1;
     if reason == DLL_PROCESS_ATTACH {
+        let noseh = std::env::var("AMECORD_NOSEH").map(|v| v == "1").unwrap_or(false);
+        if !noseh {
+            unsafe {
+                AddVectoredExceptionHandler(1, Some(seh_probe));
+                SetUnhandledExceptionFilter(Some(seh_probe));
+            }
+        }
         std::thread::spawn(init);
     }
     1

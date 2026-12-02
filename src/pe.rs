@@ -132,5 +132,36 @@ mod tests {
         for (_, off) in &site.dev_sites {
             assert!(pe.off_to_rva(*off).is_some());
         }
+        if let (Some((rva, _)), Some(off)) = (site.kill_fn, site.kill_site_off) {
+            assert_eq!(pe.off_to_rva(off), Some(rva), "killswitch site rva mismatch");
+        }
+        if let (Some((rva, _)), Some(off)) = (site.expiry_fn, site.expiry_site_off) {
+            // only require a valid mapping; the je sits inside the fn, not at its start
+            assert!(pe.off_to_rva(off).is_some(), "expiry site rva unmapped");
+        }
+    }
+
+    // manual decoder feed for the expiry site: prints surrounding bytes
+    #[test]
+    fn dump_expiry_site() {
+        let p = std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap())
+            .join(r"DiscordPhoenix\app\Discord.exe");
+        if !p.exists() {
+            return;
+        }
+        let data = std::fs::read(&p).unwrap();
+        let site = crate::detect::locate(&data).unwrap();
+        let Some(off) = site.expiry_site_off else { return };
+        let lo = off.saturating_sub(0x20);
+        for (i, b) in data[lo..off + 0x40].iter().enumerate() {
+            if i % 16 == 0 {
+                print!("\n+{:04X}: ", lo + i - (lo % 16) + (0));
+            }
+            let mark = if lo + i == off { ">" } else { " " };
+            print!("{}{:02X} ", mark, b);
+        }
+        println!();
+        let rva = site.expiry_fn.map(|f| f.0);
+        println!("expiry_site_off=0x{:X} fn={:X?} kill={:X?}", off, rva, site.kill_fn);
     }
 }

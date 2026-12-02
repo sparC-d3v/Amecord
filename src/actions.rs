@@ -1,4 +1,4 @@
-﻿use crate::cfg::{self, Cfg};
+use crate::cfg::{self, Cfg};
 use crate::detect::{
     find_from, locate, state_of, Site, St, BUILD_TAG, ORIG_ALLOWED, ORIG_CHECK, PATCH_ALLOWED,
     PATCH_CHECK,
@@ -300,23 +300,27 @@ pub fn toggle(exe: &Path, opts: &Opts, feature: &str, on: bool) -> Result<(), St
         "killswitch" => {
             c.killswitch = on;
             if on {
+                // router je->jmp only. the expiry entry patch is not applied
+                // anymore: the site is mid-function, our 9 bytes break the
+                // instruction stream and discord dies with a privileged
+                // instruction at the byte right after (observed 2026-12-02).
                 for r in kill_recs(&site, &data) {
-                    data[r.off..r.off + r.new.len()].copy_from_slice(&r.new);
-                    changed = true;
-                }
-                for r in expiry_recs(&site, &data) {
                     data[r.off..r.off + r.new.len()].copy_from_slice(&r.new);
                     changed = true;
                 }
             } else {
                 changed |= kill_revert(&site, &mut data);
+                // keep reverting the old expiry patch: files patched with
+                // older amecord versions still carry it
                 changed |= expiry_revert(&site, &mut data);
             }
         }
         "premium" => {
             c.premium = on;
             if on {
-                crate::prefs::set(&dir, "libdiscord.premium_type_override", "\"tier_2\"")?;
+                // plain json string: the nested-quote form gets dropped by
+                // the client's own prefs rewrite (type mismatch)
+                crate::prefs::set(&dir, "libdiscord.premium_type_override", "tier_2")?;
             } else {
                 crate::prefs::remove(&dir, "libdiscord.premium_type_override")?;
             }
@@ -368,11 +372,8 @@ pub fn patch(exe: &Path, opts: &Opts) -> Result<(), String> {
         }
     }
     if c.killswitch {
+        // see toggle: router patch only, the expiry entry patch crashes boot
         for r in kill_recs(&site, &data) {
-            data[r.off..r.off + r.new.len()].copy_from_slice(&r.new);
-            changed = true;
-        }
-        for r in expiry_recs(&site, &data) {
             data[r.off..r.off + r.new.len()].copy_from_slice(&r.new);
             changed = true;
         }
@@ -381,7 +382,7 @@ pub fn patch(exe: &Path, opts: &Opts) -> Result<(), String> {
 
     if crate::prefs::prefs_file(&dir).exists() {
         if c.premium {
-            let _ = crate::prefs::set(&dir, "libdiscord.premium_type_override", "\"tier_2\"");
+            let _ = crate::prefs::set(&dir, "libdiscord.premium_type_override", "tier_2");
         }
         let _ = crate::prefs::set(&dir, "libdiscord.developer_options", "true");
     }

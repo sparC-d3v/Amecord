@@ -106,6 +106,44 @@ tier_2      → Nitro Standard
 - FontChanger(インストール済みフォントから指定)
 - オフラインのメンバーが薄い表示にならない(従来のDiscordだとグレーになる)件
 
+## 起動クラッシュ事件(2026-12-02)
+
+build-expiry のエントリパッチ(`C7 01 00 00 00 00 48 89 C8`)を当てたexeで、
+起動0.3秒で C0000096(特権命令)クラッシュ。原因:
+
+- その9バイトは**関数エントリではなく関数途中のガード**(pdataも確認してなかった)
+- 9バイト目は元コードだと `ja rel8` のオペコードで、rel8のオペランド(+9)が残る。
+  パッチ後の流れは `mov rax,rcx` の次にそのオペランドを**命令として実行**する。
+  実際は `68`(push imm32)としてデコードされ、その先 `6E`(OUTS)で特権例外
+- 教訓: **関数内パッチは命令境界を必ずダンプで確認する**。pdataで関数境界を出して、
+  置換後の末尾から元のストリームに合流できる形にしないと死ぬ
+- 対応: expiryパッチはパッチセットから削除。router の je→jmp だけでゲート画面は
+  防げる(gate+dev+router で起動・サインインまで確認済み)。unpatch経路では
+  旧バージョンが当てた分を戻せるように expiry_revert は残してある
+
+## device_prefs.json の値の型(2026-12-02追記)
+
+- `libdiscord.premium_type_override` は **素のJSON文字列** `"tier_2"` で書く。
+  `"\"tier_2\""`(ネスト引用)だとクライアントがロード時に型不一致で捨てて、
+  次の自分による再書き込みでキーごと消える
+- `libdiscord.developer_options` は `true`(bool)。
+- クライアントは device_prefs.json を随時自分で再書きする。書いたキーが
+  再書き込み後も残ってるかで「クライアントに受け入れられたか」が分かる
+- ファイルはクライアントが掴んでることがあるので、amecord側はrenameリトライ付き
+
+## hook DLL(2026-12-02時点)
+
+- `amecord inject` で起動中のプロセスに LoadLibraryW リモートスレッドで注入。
+  未起動なら CREATE_SUSPENDED で起動→注入→resume
+- dllはアタッチ時に自分のexeを読んで locate し、ロード済みイメージへ直接パッチ
+  (VirtualProtect + FlushInstructionCache)。suspended起動ならクライアントの
+  コードが走る前に完了する=ファイル書き換えなしでゲート回避まで行ける
+- VEH + UnhandledExceptionFilter で例外を amecord_hook.log に記録
+  (AV/不正命令/特権命令/スタックオーバーフローのみ、32件で抑止)
+- 検証: cmd.exe への注入と非phoenixホストでのスキップ、off_to_rva と
+  detect の rva のクロスチェックテスト。phoenixプロセス内でのメモリパッチは
+  ファイルパッチ済みと同じバイトになるので実質確認はこれから
+
 ## ウィジェットについて
 
 右下に出すフライアウトは素のWin32で書いてある(user32/gdi32/dwmapi/shell32 のFFIのみ)。
