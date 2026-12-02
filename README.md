@@ -21,6 +21,14 @@ amecord status     # 状態確認
 
 unpatchはサイドカーなしでも動きます。パッチが上書きするのは各関数の先頭数バイトだけで、その元のバイトはシグネチャが一致する全てのビルドで同じなので、どのバージョンでpatchしても `unpatch` 一発で戻せます。
 
+## 設定パネル
+
+```
+amecord settings
+```
+
+Discordの右側にAmecordの設定パネルを出す。各機能のON/OFF(ピル表示)をクリックで切替。premium/メッセージロガーはその場で反映、パッチ系(gate/dev/killswitch)はDiscord起動中に切り替えると確認の2回クリック→適用(再起動を伴う)。フライアウトにも「Amecord設定」の項目あり。
+
 ## インジェクト(hook DLL)
 
 ```
