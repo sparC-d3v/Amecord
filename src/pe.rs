@@ -133,7 +133,8 @@ mod tests {
             assert!(pe.off_to_rva(*off).is_some());
         }
         if let (Some((rva, _)), Some(off)) = (site.kill_fn, site.kill_site_off) {
-            assert_eq!(pe.off_to_rva(off), Some(rva), "killswitch site rva mismatch");
+            // the je sits inside the fn, not at its start — mapping must exist
+            assert!(pe.off_to_rva(off).is_some(), "killswitch site rva unmapped");
         }
         if let (Some((rva, _)), Some(off)) = (site.expiry_fn, site.expiry_site_off) {
             // only require a valid mapping; the je sits inside the fn, not at its start

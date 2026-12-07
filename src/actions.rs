@@ -353,6 +353,22 @@ pub fn toggle(exe: &Path, opts: &Opts, feature: &str, on: bool) -> Result<(), St
     Ok(())
 }
 
+/// rewrite the embedded commit_time so the 14-day build expiry resets
+pub fn refresh_expiry(exe: &Path, opts: &Opts) -> Result<bool, String> {
+    ensure_writable(exe, opts)?;
+    let mut data = fs::read(exe).map_err(|e| format!("cannot read: {}", e))?;
+    let Some(off) = crate::detect::find_commit_time(&data) else {
+        return Err("commit_time not found in this build (expiry logic changed?)".into());
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    data[off..off + 10].copy_from_slice(format!("{:0>10}", now).as_bytes());
+    write_all(exe, &data)?;
+    Ok(true)
+}
+
 pub fn patch(exe: &Path, opts: &Opts) -> Result<(), String> {
     ensure_writable(exe, opts)?;
     let dir = data_dir(exe);
@@ -381,6 +397,15 @@ pub fn patch(exe: &Path, opts: &Opts) -> Result<(), String> {
             data[r.off..r.off + r.new.len()].copy_from_slice(&r.new);
             changed = true;
         }
+    }
+    // reset the 14-day build expiry while we're in here
+    if let Some(off) = crate::detect::find_commit_time(&data) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        data[off..off + 10].copy_from_slice(format!("{:0>10}", now).as_bytes());
+        changed = true;
     }
     write_all(exe, &data)?;
 

@@ -22,12 +22,13 @@ fn main() {
         match a.as_str() {
             "status" | "patch" | "unpatch" | "widget" | "dev" | "premium" | "start"
             | "prefs-restore" | "font" | "log" | "watch" | "panel" | "gate" | "killswitch"
-            | "messagelogger" | "inject" | "xref" | "dump" | "settings" | "win-test" => cmd = a.clone(),
+            | "messagelogger" | "inject" | "xref" | "dump" | "settings" | "win-test"
+            | "bfind" | "expiry" => cmd = a.clone(),
             "on" | "off" if matches!(cmd.as_str(), "dev" | "premium" | "log" | "gate" | "killswitch" | "messagelogger") => {
                 arg_val = Some(a.clone());
             }
             "list" | "reset" if cmd == "font" => arg_val = Some(a.clone()),
-            _ if (cmd == "font" || cmd == "xref" || cmd == "dump")
+            _ if (cmd == "font" || cmd == "xref" || cmd == "dump" || cmd == "bfind")
                 && (arg_val.is_none() || !a.starts_with("--")) =>
             {
                 let part = arg_val.take().unwrap_or_default();
@@ -92,6 +93,17 @@ fn main() {
         "font" => actions::font_cmd(&exe, &opts, arg_val.as_deref()),
         "start" => actions::start(&exe),
         "inject" => inject::inject(&exe, pid),
+        "expiry" => match actions::refresh_expiry(&exe, &opts) {
+            Ok(true) => {
+                println!("[ok] build expiry reset (commit_time = now, +14 days)");
+                Ok(())
+            }
+            Ok(false) => {
+                println!("[i] no commit_time found, nothing to do");
+                Ok(())
+            }
+            Err(e) => Err(e),
+        },
         "xref" => match arg_val.as_deref() {
             Some(s) => recon::xref(&exe, s),
             None => Err("usage: amecord xref <text>".into()),
@@ -111,6 +123,10 @@ fn main() {
         "panel" => widget::log_panel(),
         "settings" => widget::settings_panel(),
         "win-test" => widget::win_test(),
+        "bfind" => match arg_val.as_deref() {
+            Some(h) => recon::bfind(&exe, h),
+            None => Err("usage: amecord bfind <hex>".into()),
+        },
         "log" => match arg_val.as_deref() {
             Some("scan") => logger::scan_summary(&exe),
             Some("on") => logger::spawn_watcher(&exe),

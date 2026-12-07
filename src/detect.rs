@@ -363,6 +363,36 @@ pub fn locate(data: &[u8]) -> Result<Site, String> {
     })
 }
 
+/// the ascii commit_time inside the embedded build metadata. the client
+/// computes build expiry as this + 14 days ("expired_at_ms" in the log) and
+/// blocks the app with "This build has expired" once it passes.
+pub fn find_commit_time(data: &[u8]) -> Option<usize> {
+    let mut from = 0;
+    while let Some(p) = find_from(data, BUILD_TAG, from) {
+        from = p + 1;
+        // the metadata struct occurrence is directly followed by the version;
+        // commit_time sits a bit BEFORE it (after the commit sha)
+        if data.get(p + BUILD_TAG.len()).is_some_and(|b| b.is_ascii_digit()) {
+            let lo = p.saturating_sub(200);
+            let hi = (p + 400).min(data.len().saturating_sub(10));
+            let mut i = lo;
+            while i < hi {
+                if data[i..i + 10].iter().all(|b| b.is_ascii_digit()) {
+                    let v: u64 = std::str::from_utf8(&data[i..i + 10])
+                        .unwrap_or("0")
+                        .parse()
+                        .unwrap_or(0);
+                    if (1_700_000_000..=1_900_000_000).contains(&v) {
+                        return Some(i);
+                    }
+                }
+                i += 1;
+            }
+        }
+    }
+    None
+}
+
 pub fn state_of(data: &[u8], site: &Site) -> (St, St) {
     let c = &data[site.check_off..site.check_off + 8];
     let a = &data[site.allowed_off..site.allowed_off + 8];

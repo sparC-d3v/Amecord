@@ -77,6 +77,39 @@ pub fn xref(exe: &std::path::Path, text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// find all occurrences of a hex byte pattern, with context
+pub fn bfind(exe: &std::path::Path, hex: &str) -> Result<(), String> {
+    let clean: String = hex.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+    if clean.len() % 2 != 0 {
+        return Err("odd hex length".into());
+    }
+    let mut needle = Vec::new();
+    for i in (0..clean.len()).step_by(2) {
+        needle.push(u8::from_str_radix(&clean[i..i + 2], 16).map_err(|e| e.to_string())?);
+    }
+    let data = fs::read(exe).map_err(|e| e.to_string())?;
+    let mut from = 0;
+    let mut n = 0;
+    while let Some(p) = crate::detect::find_from(&data, &needle, from) {
+        let lo = p.saturating_sub(8);
+        let hexs: String = data[lo..(p + needle.len() + 8).min(data.len())]
+            .iter()
+            .map(|b| format!("{:02X}", b))
+            .collect();
+        println!("off 0x{:X}: {}", p, hexs);
+        from = p + 1;
+        n += 1;
+        if n > 30 {
+            println!("...(truncated)");
+            break;
+        }
+    }
+    if n == 0 {
+        println!("not found");
+    }
+    Ok(())
+}
+
 /// hex dump around a file offset, for manual decoding
 pub fn dump(exe: &std::path::Path, off: usize, len: usize) -> Result<(), String> {
     let data = fs::read(exe).map_err(|e| e.to_string())?;

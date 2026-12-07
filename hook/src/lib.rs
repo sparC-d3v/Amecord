@@ -190,6 +190,19 @@ fn patch_in_memory() {
         "{} patched {}/{} sites (gate={} dev={} killswitch={})",
         now_text(), ok, recs.len(), cfg.gate, cfg.dev, cfg.killswitch
     ));
+
+    // reset the 14-day build expiry: rewrite the ascii commit_time in the
+    // loaded image so every hooked boot starts fresh
+    if let Some(off) = amecord::detect::find_commit_time(&data) {
+        if let Some(rva) = pe.off_to_rva(off) {
+            let now = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            write_mem(image + rva as u64, format!("{:0>10}", now).as_bytes());
+            append_log(&format!("{} build expiry reset", now_text()));
+        }
+    }
 }
 
 fn write_mem(addr: u64, bytes: &[u8]) -> bool {

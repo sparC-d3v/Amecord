@@ -131,6 +131,24 @@ build-expiry のエントリパッチ(`C7 01 00 00 00 00 48 89 C8`)を当てたe
   再書き込み後も残ってるかで「クライアントに受け入れられたか」が分かる
 - ファイルはクライアントが掴んでることがあるので、amecord側はrenameリトライ付き
 
+## build expiry(2026-12-07)
+
+14日で「This build has expired. Please update to the latest version.」のゲートが出る。
+
+- 仕組み: `libdiscord::build_expiry` が commit_time + 14日 を期限として計算
+  (ログの `expired_at_ms` = commit_time + 1209600秒、ピッタリ14日)
+- 期限切れ時は gateway に接続しない("not connecting" + 上記メッセージ)
+- commit_time は **ASCII 10桁**でビルドメタデータblobに埋め込み
+  (40桁のcommit shaの直後: "...b05399c174fd7a4d" + "1795426750" + "040b990aa..."。
+  BUILD_TAG "release/phoenix_desktop" + version の少し手前)
+- 対策: その10バイトを現在時刻に書き換えるだけ(同長データパッチ、コード無触)。
+  `amecord expiry` で単発実行、`patch` でも自動リフレッシュ、
+  hook DLL はアタッチのたびにロードイメージ上で書き換えるので inject でも効く
+- 旧 entry patch(C7 01... / mov [rcx],0)はステータス0=validを書く意图は正しかったが、
+  関数途中の9バイトで命令境界を壊して起動クラッシュ → 廃止済み(上記参照)
+- 期限の内訳: remaining > 7日 → status 0(valid)、≤7日 → status 1(warn, 残日数)、
+  期限切れ → status 2(+deadline)。ステータスは out struct の f0
+
 ## hook DLL(2026-12-02時点)
 
 - `amecord inject` で起動中のプロセスに LoadLibraryW リモートスレッドで注入。
