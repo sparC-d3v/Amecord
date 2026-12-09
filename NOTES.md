@@ -144,8 +144,14 @@ build-expiry のエントリパッチ(`C7 01 00 00 00 00 48 89 C8`)を当てたe
 - 対策: その10バイトを現在時刻に書き換えるだけ(同長データパッチ、コード無触)。
   `amecord expiry` で単発実行、`patch` でも自動リフレッシュ、
   hook DLL はアタッチのたびにロードイメージ上で書き換えるので inject でも効く
-- 旧 entry patch(C7 01... / mov [rcx],0)はステータス0=validを書く意图は正しかったが、
-  関数途中の9バイトで命令境界を壊して起動クラッシュ → 廃止済み(上記参照)
+  (書く値は "9999999999" = 西暦2286、実質無期限)
+- ステータス関数エントリの10バイトパッチ(旧9バイト版の正しい形):
+  `C7 01 00 00 00 00 48 89 C8 C3` = mov dword [rcx],0(0=valid); mov rax,rcx; ret。
+  先頭の `ja rel8`(opcode@+8 + operand@+9)を丸ごと消費するので命令境界が生きる。
+  旧版はoperandを残して実行が突っ込み特権命令で起動死した
+- 実証: commit_time を本当の期限切れ値に戻しても READY まで繋がる=機能は完全死
+- unpatch は sidecar の orig(operand込み10バイト)で戻る。sidecar無しでは operand
+  が復元できない。旧9バイト形式だけはoperand触ってないのでsidecar不要で戻せる
 - 期限の内訳: remaining > 7日 → status 0(valid)、≤7日 → status 1(warn, 残日数)、
   期限切れ → status 2(+deadline)。ステータスは out struct の f0
 
