@@ -88,13 +88,20 @@ fn kill_state(data: &[u8], off: usize) -> St {
 }
 
 const EXPIRY_ORIG: [u8; 9] = [0x0F, 0xB6, 0x42, 0x11, 0x48, 0x83, 0xF8, 0x03, 0x77];
+// legacy 9-byte form (no ret, broke the instruction stream - boot crasher)
 const EXPIRY_PATCHED: [u8; 9] = [0xC7, 0x01, 0x00, 0x00, 0x00, 0x00, 0x48, 0x89, 0xC8];
+// current form: mov dword [rcx],0 (status 0 = valid); mov rax,rcx; ret.
+// 10 bytes consume the opening ja (opcode + rel8 operand) entirely, so the
+// instruction boundary after the patch stays intact
+const EXPIRY2_PATCHED: [u8; 10] = [0xC7, 0x01, 0x00, 0x00, 0x00, 0x00, 0x48, 0x89, 0xC8, 0xC3];
 
 fn expiry_state(data: &[u8], off: usize) -> St {
-    if data[off..off + 9] == EXPIRY_ORIG {
-        St::Original
-    } else if data[off..off + 9] == EXPIRY_PATCHED {
+    if data[off..off + 10] == EXPIRY2_PATCHED {
         St::Patched
+    } else if data[off..off + 9] == EXPIRY_PATCHED {
+        St::Patched // legacy, still revertible
+    } else if data[off..off + 9] == EXPIRY_ORIG {
+        St::Original
     } else {
         St::Unknown
     }
@@ -246,21 +253,35 @@ pub fn expiry_recs(site: &Site, data: &[u8]) -> Vec<Rec> {
                 name: "build-expiry".into(),
                 off,
                 rva: f.0,
-                orig: EXPIRY_ORIG.to_vec(),
-                new: EXPIRY_PATCHED.to_vec(),
+                orig: data[off..off + 10].to_vec(),
+                new: EXPIRY2_PATCHED.to_vec(),
             });
         }
     }
     recs
 }
 
-fn expiry_revert(site: &Site, data: &mut Vec<u8>) -> bool {
+fn expiry_revert(site: &Site, data: &mut Vec<u8>, recs: &[Rec]) -> bool {
     let Some(off) = site.expiry_site_off else { return false };
-    if expiry_state(data, off) == St::Patched {
-        data[off..off + 9].copy_from_slice(&EXPIRY_ORIG);
-        return true;
+    match expiry_state(data, off) {
+        St::Patched => {
+            // current 10-byte form overwrote the ja operand: only the sidecar
+            // knows the original byte
+            if let Some(r) = recs.iter().find(|r| r.off == off && r.orig.len() == 10) {
+                data[off..off + 10].copy_from_slice(&r.orig);
+                return true;
+            }
+            false
+        }
+        _ => {
+            // legacy 9-byte form left the operand untouched
+            if data[off..off + 9] == EXPIRY_PATCHED {
+                data[off..off + 9].copy_from_slice(&EXPIRY_ORIG);
+                return true;
+            }
+            false
+        }
     }
-    false
 }
 
 pub fn toggle(exe: &Path, opts: &Opts, feature: &str, on: bool) -> Result<(), String> {
@@ -304,19 +325,20 @@ pub fn toggle(exe: &Path, opts: &Opts, feature: &str, on: bool) -> Result<(), St
         "killswitch" => {
             c.killswitch = on;
             if on {
-                // router je->jmp only. the expiry entry patch is not applied
-                // anymore: the site is mid-function, our 9 bytes break the
-                // instruction stream and discord dies with a privileged
-                // instruction at the byte right after (observed 2026-12-02).
+                // router je->jmp + the expiry status entry patch (10-byte form,
+                // status=0 and return - the old 9-byte one broke the stream)
                 for r in kill_recs(&site, &data) {
+                    data[r.off..r.off + r.new.len()].copy_from_slice(&r.new);
+                    changed = true;
+                }
+                for r in expiry_recs(&site, &data) {
                     data[r.off..r.off + r.new.len()].copy_from_slice(&r.new);
                     changed = true;
                 }
             } else {
                 changed |= kill_revert(&site, &mut data);
-                // keep reverting the old expiry patch: files patched with
-                // older amecord versions still carry it
-                changed |= expiry_revert(&site, &mut data);
+                let recs = sidecar::read(exe);
+                changed |= expiry_revert(&site, &mut data, recs.as_deref().unwrap_or(&[]));
             }
         }
         "premium" => {
@@ -353,18 +375,15 @@ pub fn toggle(exe: &Path, opts: &Opts, feature: &str, on: bool) -> Result<(), St
     Ok(())
 }
 
-/// rewrite the embedded commit_time so the 14-day build expiry resets
+/// push the embedded commit_time to the year 2286 so the 14-day build expiry
+/// never fires (10 ascii digits max - the closest thing to a -1)
 pub fn refresh_expiry(exe: &Path, opts: &Opts) -> Result<bool, String> {
     ensure_writable(exe, opts)?;
     let mut data = fs::read(exe).map_err(|e| format!("cannot read: {}", e))?;
     let Some(off) = crate::detect::find_commit_time(&data) else {
         return Err("commit_time not found in this build (expiry logic changed?)".into());
     };
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    data[off..off + 10].copy_from_slice(format!("{:0>10}", now).as_bytes());
+    data[off..off + 10].copy_from_slice(b"9999999999");
     write_all(exe, &data)?;
     Ok(true)
 }
@@ -392,19 +411,18 @@ pub fn patch(exe: &Path, opts: &Opts) -> Result<(), String> {
         }
     }
     if c.killswitch {
-        // see toggle: router patch only, the expiry entry patch crashes boot
         for r in kill_recs(&site, &data) {
             data[r.off..r.off + r.new.len()].copy_from_slice(&r.new);
             changed = true;
         }
+        for r in expiry_recs(&site, &data) {
+            data[r.off..r.off + r.new.len()].copy_from_slice(&r.new);
+            changed = true;
+        }
     }
-    // reset the 14-day build expiry while we're in here
+    // push the build expiry to 2286 while we're in here
     if let Some(off) = crate::detect::find_commit_time(&data) {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        data[off..off + 10].copy_from_slice(format!("{:0>10}", now).as_bytes());
+        data[off..off + 10].copy_from_slice(b"9999999999");
         changed = true;
     }
     write_all(exe, &data)?;
@@ -444,7 +462,7 @@ pub fn unpatch(exe: &Path, opts: &Opts) -> Result<(), String> {
     if kill_revert(&site, &mut data) {
         println!("[+] killswitch reverted");
     }
-    if expiry_revert(&site, &mut data) {
+    if expiry_revert(&site, &mut data, recs.as_deref().unwrap_or(&[])) {
         println!("[+] build-expiry reverted");
     }
     if crate::font::count_embed_renamed(&data) > 0 {

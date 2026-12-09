@@ -191,15 +191,11 @@ fn patch_in_memory() {
         now_text(), ok, recs.len(), cfg.gate, cfg.dev, cfg.killswitch
     ));
 
-    // reset the 14-day build expiry: rewrite the ascii commit_time in the
-    // loaded image so every hooked boot starts fresh
+    // push the 14-day build expiry to the year 2286: rewrite the ascii
+    // commit_time in the loaded image so a hooked boot never ages out
     if let Some(off) = amecord::detect::find_commit_time(&data) {
         if let Some(rva) = pe.off_to_rva(off) {
-            let now = SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs();
-            write_mem(image + rva as u64, format!("{:0>10}", now).as_bytes());
+            write_mem(image + rva as u64, b"9999999999");
             append_log(&format!("{} build expiry reset", now_text()));
         }
     }

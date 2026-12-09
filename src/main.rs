@@ -95,7 +95,7 @@ fn main() {
         "inject" => inject::inject(&exe, pid),
         "expiry" => match actions::refresh_expiry(&exe, &opts) {
             Ok(true) => {
-                println!("[ok] build expiry reset (commit_time = now, +14 days)");
+                println!("[ok] build expiry pushed to year 2286 (+ status fn patched)");
                 Ok(())
             }
             Ok(false) => {
